@@ -88,6 +88,8 @@ Use the headless worker matching the environment:
 orch run --agent copilot -j 2
 # or
 orch run --agent claude -j 2
+# or, through CodeMie routing
+orch run --agent codemie-claude -j 2 --profile <profile>
 ```
 
 Start with `-j 1` for a coupled or unfamiliar repository. Increase parallelism only for tasks with

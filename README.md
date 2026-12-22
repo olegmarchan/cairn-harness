@@ -1,7 +1,7 @@
 # orch — agent orchestrator with a task graph and context-driven handover
 
 Prototype. Python 3.10+ (stdlib only), SQLite, git worktrees. Workers: Copilot CLI (`copilot -p`),
-Claude Code (`claude -p`) or any command.
+Claude Code (`claude -p`), the CodeMie Claude wrapper (`codemie-claude`), or any command.
 
 ## Idea
 
@@ -40,7 +40,7 @@ commit ─for→ task, ─touches→ file        task ─scope→ file        fa
 `orch init` installs project-level guidance for both planners:
 
 - `.github/copilot-instructions.md` for Copilot CLI;
-- `CLAUDE.md` for Claude Code;
+- `CLAUDE.md` for Claude Code and the `codemie-claude` wrapper;
 - `.claude/skills/orch-orchestrator/SKILL.md`, a shared detailed skill that Copilot and Claude can load.
 
 The bootstrap files are short and tell the initial model to stay in a planning/coordination role
@@ -84,7 +84,8 @@ You need:
 
 - Python 3.10 or newer and git;
 - a git repository with at least one commit;
-- either Copilot CLI (`copilot`) or Claude Code (`claude`) installed and authenticated;
+- Copilot CLI (`copilot`), Claude Code (`claude`), or the CodeMie Claude wrapper
+  (`codemie-claude`) installed and authenticated;
 - test/build commands that work non-interactively;
 - permission to let an agent edit files and run shell commands in isolated worktrees.
 
@@ -98,6 +99,8 @@ copilot login           # if it is not authenticated
 # or:
 claude --version        # for the Claude worker
 # complete Claude login first if needed
+# or:
+codemie-claude health   # for the CodeMie-routed Claude worker
 ```
 
 Make the orchestrator available:
@@ -234,6 +237,20 @@ Use Claude:
 orch run --agent claude -j 2 --model auto
 ```
 
+Use Claude through CodeMie:
+
+```bash
+orch run --agent codemie-claude -j 2
+
+# Select a CodeMie profile/provider/model explicitly when required:
+orch run --agent codemie-claude --profile default --provider ai-run-sso --model claude-sonnet-4-5
+```
+
+`codemie-claude` is a separate adapter but uses Claude-compatible hooks and transcript parsing. The
+wrapper is launched in silent headless mode with `--task`; `--profile`, `--provider`, and `--model`
+are consumed by CodeMie, while `--settings`, hook files, and JSON streaming are passed to Claude
+Code underneath.
+
 `-j` limits concurrent task sessions. Ready tasks are claimed with leases, workers run in separate
 worktrees, and integration branch merges are serialized. Start with `-j 1`; increase it once tasks
 are known to be independent.
@@ -252,8 +269,8 @@ orch run --agent copilot --max-sessions 8
 orch run --agent cmd --agent-cmd "/path/to/worker --non-interactive" -j 1
 ```
 
-The Copilot adapter enables full permissions for the child session so the hooks can guide a
-non-interactive worker. Do not run it in an untrusted checkout.
+All production adapters run the child agent with full edit/shell permissions so hooks can guide a
+non-interactive worker. Do not run them in an untrusted checkout.
 
 `orch run` continues until there is no runnable task, or the invocation-level
 `--max-sessions` cap is reached. Handoff creates a new worker session for the same task. A successful
@@ -427,13 +444,14 @@ For a model with a 1M context window, set `ctx_window` to `1000000` for Claude. 
 
 ## How agents are wired
 
-| | Copilot CLI | Claude Code |
-|---|---|---|
-| launch | `copilot -p … --no-ask-user --output-format json`, `COPILOT_ALLOW_ALL=true` | `claude -p … --output-format stream-json --settings <session>/claude-settings.json --permission-mode bypassPermissions` |
-| hooks | `<worktree>/.github/hooks/orch.json` (excluded via `.git/info/exclude`) | `--settings` file in the session directory |
-| window fill | `~/.copilot/session-state/<sid>/events.jsonl` → `session.usage_record.inputTokens / maxPromptTokens` | `transcript_path` → `usage` of the last reply (input + cache) / `ctx_window` |
-| hook response format | top-level `additionalContext`, `permissionDecision` | `hookSpecificOutput.{additionalContext, permissionDecision}` |
-| after compaction | — | SessionStart(compact) re-injects the briefing |
+| | Copilot CLI | Claude Code | CodeMie Claude wrapper |
+|---|---|---|---|
+| launch | `copilot -p … --no-ask-user --output-format json`, `COPILOT_ALLOW_ALL=true` | `claude -p … --output-format stream-json` | `codemie-claude --task … --output-format stream-json` |
+| hooks | `<worktree>/.github/hooks/orch.json` (excluded via `.git/info/exclude`) | `--settings` file in the session directory | same Claude settings/hooks underneath the wrapper |
+| window fill | Copilot usage events → `inputTokens / maxPromptTokens` | transcript `usage` of the last reply / `ctx_window` | same as Claude; `transcript_path` comes from the underlying Claude process |
+| hook response format | top-level `additionalContext`, `permissionDecision` | `hookSpecificOutput.{additionalContext, permissionDecision}` | same as Claude |
+| profile/model routing | `--model` | `--model` | `--profile`, `--provider`, `--model` |
+| after compaction | — | SessionStart(compact) re-injects the briefing | same as Claude |
 
 Workers run with full tool permissions inside their worktree and in their own process group (killed as a
 group on timeout or Ctrl-C). Only run them on repositories and machines where that is acceptable.
@@ -448,6 +466,9 @@ group on timeout or Ctrl-C). Only run them on repositories and machines where th
   threshold and `hard_margin` 1: S8 (hard limit, handoff H1) → S9 (code and tests, handoff H2) → S10 (verify, complete)
   → merge.
 - Claude Code: the adapter is written from the documentation but **has not been tested live** (no login on this machine).
+- CodeMie Claude: a complete live task was run through the wrapper (`hello.py` plus tests): hooks recorded 6%
+  context use, the Claude session ID was captured, verification passed, and the task branch merged into
+  `orch/integration`.
 
 ## Limitations and next steps
 

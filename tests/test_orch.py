@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from orch import ctx, gitops  # noqa: E402
+from orch.agents import CodemieClaude  # noqa: E402
 from orch.brief import build  # noqa: E402
 from orch.guidance import MARK_BEGIN  # noqa: E402
 from orch.project import INTEGRATION_BRANCH, Project  # noqa: E402
@@ -182,6 +183,31 @@ class HookTests(Base):
             {"type": "session.usage_record", "data": {"usage": {"inputTokens": 150000, "maxPromptTokens": 200000}}},
             {"type": "assistant.message", "data": {}}]))
         self.assertEqual(ctx.measure("copilot", {"transcript_path": str(cp)}, 1)[0], 75)
+
+    def test_codemie_claude_is_measured_as_claude(self):
+        cp = Path(self.tmp.name) / "claude.jsonl"
+        cp.write_text(json.dumps({
+            "type": "assistant",
+            "message": {"usage": {"input_tokens": 1, "cache_read_input_tokens": 99,
+                                  "cache_creation_input_tokens": 0}},
+        }))
+        self.assertEqual(ctx.measure("codemie-claude", {"transcript_path": str(cp)}, 200)[0], 50)
+
+
+class AdapterTests(unittest.TestCase):
+    def test_codemie_claude_command_keeps_claude_flags_and_wrapper_routing(self):
+        a = CodemieClaude(Path("/tmp/orch"), model="claude-sonnet", profile="team", provider="litellm")
+        cmd = a.command("do work", Path("/tmp/session"))
+        self.assertEqual(cmd[0], "codemie-claude")
+        self.assertIn("--provider", cmd)
+        self.assertIn("litellm", cmd)
+        self.assertIn("--profile", cmd)
+        self.assertIn("team", cmd)
+        self.assertIn("--task", cmd)
+        self.assertIn("--settings", cmd)
+        self.assertIn("--output-format", cmd)
+        self.assertIn("do work", cmd)
+        self.assertIn("--no-analytics-report", cmd)
 
 
 class BriefTests(Base):

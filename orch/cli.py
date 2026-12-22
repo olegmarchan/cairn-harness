@@ -210,7 +210,10 @@ def cmd_run(a):
         p.save_settings(s)
     if a.agent == "cmd" and not a.agent_cmd:
         sys.exit("--agent cmd requires --agent-cmd")
-    r = Runner(p, agent=a.agent, parallel=a.parallel, model=a.model, agent_cmd=a.agent_cmd, max_total=a.max_sessions)
+    if (a.profile or a.provider) and a.agent != "codemie-claude":
+        sys.exit("--profile and --provider are supported only with --agent codemie-claude")
+    r = Runner(p, agent=a.agent, parallel=a.parallel, model=a.model, agent_cmd=a.agent_cmd,
+               max_total=a.max_sessions, profile=a.profile, provider=a.provider)
     by = r.run()
     sys.exit(0 if set(by) <= {"done"} else 2)
 
@@ -345,9 +348,11 @@ def main(argv=None):
     sub.add_parser("reap", help="drop expired leases").set_defaults(fn=cmd_reap)
 
     s = sub.add_parser("run", help="run the orchestrator loop")
-    s.add_argument("--agent", choices=["copilot", "claude", "cmd"], default="copilot")
+    s.add_argument("--agent", choices=["copilot", "claude", "codemie-claude", "cmd"], default="copilot")
     s.add_argument("--agent-cmd", help="for --agent cmd: executable; prompt in $ORCH_PROMPT_FILE")
     s.add_argument("--model")
+    s.add_argument("--profile", help="CodeMie provider profile (codemie-claude only)")
+    s.add_argument("--provider", help="CodeMie provider override (codemie-claude only)")
     s.add_argument("--parallel", "-j", type=int, default=1)
     s.add_argument("--max-sessions", type=int, help="stop starting new sessions after this many")
     s.add_argument("--threshold", type=int, help="context %% that triggers handoff (saved to settings)")

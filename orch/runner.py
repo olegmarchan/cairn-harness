@@ -66,7 +66,7 @@ class LeaseLost(RuntimeError):
 
 class Runner:
     def __init__(self, project: Project, agent="copilot", parallel=1, model=None, agent_cmd=None,
-                 max_total=None, log=None):
+                 max_total=None, log=None, profile=None, provider=None):
         self.p = project
         self.s = project.settings()
         self.agent = agent
@@ -74,7 +74,8 @@ class Runner:
         self.max_total = max_total
         self.owner = f"orch-{os.getpid()}-{uuid.uuid4().hex[:6]}"
         self.shim = write_shim(project)
-        self.adapter = ADAPTERS[agent](self.shim, model=model, cmd=agent_cmd)
+        self.adapter = ADAPTERS[agent](self.shim, model=model, cmd=agent_cmd,
+                                       profile=profile, provider=provider)
         exe = shlex.split(agent_cmd)[0] if agent == "cmd" else agent
         if not shutil.which(exe):
             raise SystemExit(f"agent executable not found: {exe}")

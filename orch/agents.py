@@ -9,8 +9,9 @@ from pathlib import Path
 class Adapter:
     name = "base"
 
-    def __init__(self, shim: Path, model=None, cmd=None):
+    def __init__(self, shim: Path, model=None, cmd=None, profile=None, provider=None):
         self.shim, self.model, self.cmd = shim, model, cmd
+        self.profile, self.provider = profile, provider
 
     def hook(self, event):
         return f"{shlex.quote(str(self.shim))} hook {event}"
@@ -82,6 +83,25 @@ class Copilot(Adapter):
         return out
 
 
+class CodemieClaude(Claude):
+    """CodeMie wrapper around Claude Code. Hooks and transcripts remain Claude-compatible."""
+
+    name = "codemie-claude"
+
+    def command(self, prompt, sdir):
+        c = ["codemie-claude", "--no-analytics-report", "--silent", "--task", prompt,
+             "--output-format", "stream-json", "--verbose",
+             "--settings", str(sdir / "claude-settings.json"),
+             "--permission-mode", "bypassPermissions"]
+        if self.profile:
+            c[1:1] = ["--profile", self.profile]
+        if self.provider:
+            c[1:1] = ["--provider", self.provider]
+        if self.model:
+            c[1:1] = ["--model", self.model]
+        return c
+
+
 class Command(Adapter):
     """Any executable; gets the prompt via $ORCH_PROMPT_FILE. Used for tests and custom agents."""
     name = "cmd"
@@ -94,7 +114,12 @@ class Command(Adapter):
         return {"final": txt[-2000:]}
 
 
-ADAPTERS = {"claude": Claude, "copilot": Copilot, "cmd": Command}
+ADAPTERS = {
+    "claude": Claude,
+    "codemie-claude": CodemieClaude,
+    "copilot": Copilot,
+    "cmd": Command,
+}
 
 
 def _jsonl(path):

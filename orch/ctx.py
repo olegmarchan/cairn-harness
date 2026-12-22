@@ -63,7 +63,7 @@ def measure(agent, payload, window):
     if "ctx_pct" in payload:  # used by the fake test agent
         return int(payload["ctx_pct"]), None, None
     r = None
-    if agent == "claude" and payload.get("transcript_path"):
+    if agent in ("claude", "codemie-claude") and payload.get("transcript_path"):
         r = claude_usage(payload["transcript_path"], window)
     elif agent == "copilot":
         path = payload.get("transcript_path") or (
