@@ -111,9 +111,40 @@ export PATH="$PWD/bin:$PATH"
 orch --help
 ```
 
-This is a prototype, not an installed package. Repeat the `PATH` export in a new shell or put that
-line in your shell profile. If the orchestrator is not on `PATH`, the worker cannot call `orch` for
-notes, handoff, and completion.
+For persistent availability from any directory, create a symlink in `~/.local/bin` and add that
+directory to the appropriate shell profile.
+
+For zsh (the default shell on macOS):
+
+```bash
+mkdir -p ~/.local/bin
+ln -sf "/absolute/path/to/agent_orchestartor/bin/orch" ~/.local/bin/orch
+
+grep -qxF 'export PATH="$HOME/.local/bin:$PATH"' ~/.zshrc ||
+  echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
+source ~/.zshrc
+
+orch --help
+```
+
+For bash:
+
+```bash
+mkdir -p ~/.local/bin
+ln -sf "/absolute/path/to/agent_orchestartor/bin/orch" ~/.local/bin/orch
+
+profile=~/.bashrc
+[[ "$(uname -s)" == "Darwin" ]] && profile=~/.bash_profile
+grep -qxF 'export PATH="$HOME/.local/bin:$PATH"' "$profile" ||
+  echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$profile"
+source "$profile"
+
+orch --help
+```
+
+The symlink remains valid when the repository code changes, so updates do not need to be
+reinstalled. This is a prototype rather than a packaged Python installation. If the orchestrator
+is not on `PATH`, the worker cannot call `orch` for notes, handoff, and completion.
 
 ### 1. Prepare the target repository
 
