@@ -35,28 +35,353 @@ handoff|decision|attempt|fact|progress ─for→ task, ─by→ session
 commit ─for→ task, ─touches→ file        task ─scope→ file        fact ─about→ file
 ```
 
-## Quick start
+## Run a real project
+
+The command is named **`orch`**. Run it from a target repository after adding this prototype's `bin`
+directory to `PATH`.
+
+### 0. Prerequisites
+
+You need:
+
+- Python 3.10 or newer and git;
+- a git repository with at least one commit;
+- either Copilot CLI (`copilot`) or Claude Code (`claude`) installed and authenticated;
+- test/build commands that work non-interactively;
+- permission to let an agent edit files and run shell commands in isolated worktrees.
+
+Check the agent CLI before doing project work:
 
 ```bash
-export PATH="$PWD/bin:$PATH"          # from the prototype directory
-cd /path/to/your/repo                 # needs at least one commit
-orch init --ctx-threshold 50
-orch add "Add a config parser" --accept "..." --verify "pytest -q tests/test_config.py"
-orch add "CLI command validate" --deps T1 --verify "pytest -q tests/test_cli.py"
-orch ls
-orch run --agent copilot -j 2          # or --agent claude, or --agent cmd --agent-cmd "..."
-orch ls; orch graph > graph.mmd        # Mermaid
-git merge orch/integration             # take the result when you are happy with it
+python3 --version
+git --version
+copilot --version       # for the Copilot worker
+copilot login           # if it is not authenticated
+# or:
+claude --version        # for the Claude worker
+# complete Claude login first if needed
 ```
 
-Worker commands (called by the agent inside a session; task and session come from env):
-`orch note progress|decision|attempt|fact "..." [--why ...] [--files ...]`, `orch handoff --state --next --verify`,
-`orch complete "summary"`, `orch subtask "..." --verify ...`, `orch brief`.
+Make the orchestrator available:
 
-Management: `orch show <id>`, `orch ready`, `orch reset <id>` (put a `stuck` task back to work), `orch claim/release/reap`.
+```bash
+cd /path/to/agent_orchestartor
+export PATH="$PWD/bin:$PATH"
+orch --help
+```
 
-Settings live in `.orch/settings.json`: `ctx_threshold`, `ctx_hard_margin`, `ctx_window`, `ttl`, `max_sessions`,
-`split_after_handoffs`, `session_timeout`.
+This is a prototype, not an installed package. Repeat the `PATH` export in a new shell or put that
+line in your shell profile. If the orchestrator is not on `PATH`, the worker cannot call `orch` for
+notes, handoff, and completion.
+
+### 1. Prepare the target repository
+
+Start from the branch and commit that should be the baseline:
+
+```bash
+cd /path/to/your/repo
+git switch main                 # or the intended baseline branch
+git status --short
+git log -1 --oneline
+```
+
+Commit or stash your local work first. The repository does **not** have to be clean at `init`, but a
+clear baseline makes it much easier to understand task branches and review the final merge.
+
+Make sure generated files are ignored. In particular, verify/build output that is accidentally
+committed by an agent becomes part of its task branch. A typical test is:
+
+```bash
+git status --short
+```
+
+### 2. Initialize `orch`
+
+```bash
+orch init \
+  --ctx-threshold 50 \
+  --ctx-window 200000 \
+  --ttl 600 \
+  --max-sessions 4
+```
+
+`init` creates:
+
+- `.orch/graph.db` — SQLite task, session, handoff, and commit graph;
+- `.orch/settings.json` — orchestration settings;
+- `.orch/sessions/<session-id>/` — worker brief, raw worker log, and metadata;
+- branch `orch/integration`, initially pointing at the current `HEAD`;
+- a sibling worktree directory `<repo>.orch-wt/`, with `_integration` for the integration branch and
+  one directory per task, such as `<repo>.orch-wt/T1`.
+
+`.orch` and the generated Copilot hook are excluded locally through `.git/info/exclude`; they are
+not committed into task branches. Set `ORCH_WT_ROOT` before `init` if task worktrees must live elsewhere:
+
+```bash
+export ORCH_WT_ROOT=/absolute/path/to/worktrees
+```
+
+The example sets 50%; the built-in default is 60%. Treat the value as an operational limit, not a
+task-progress signal. A lower value is useful for deliberately short worker sessions. The hard stop
+happens at `ctx_threshold + ctx_hard_margin`.
+
+### 3. Decompose the project into verifiable tasks
+
+Each task must have an independently runnable acceptance check. A task definition has:
+
+- `title` — a concrete deliverable;
+- `--body` — constraints, relevant architecture, and links to a spec;
+- `--accept` — observable acceptance criteria;
+- `--verify` — a non-interactive shell command whose exit code decides success;
+- `--files` — optional comma-separated scope hint;
+- `--deps` — optional comma-separated task IDs that must finish first.
+
+Example:
+
+```bash
+orch add "Create and validate the configuration parser" \
+  --body "Support YAML and JSON. Preserve the public API described in docs/config.md." \
+  --accept "Parser unit tests pass; invalid files return ConfigError." \
+  --files "src/config.py,tests/test_config.py" \
+  --verify "pytest -q tests/test_config.py"
+# prints T1
+
+orch add "Add the config validate CLI command" \
+  --body "Use the parser from T1. Read a file path and exit 2 for an invalid config." \
+  --accept "Both happy-path and invalid-input CLI tests pass." \
+  --files "src/cli.py,tests/test_config_cli.py" \
+  --deps T1 \
+  --verify "pytest -q tests/test_config.py tests/test_config_cli.py"
+# prints T2
+```
+
+Dependencies are directed: the task in `--deps` must be merged before the new task becomes ready.
+`orch ready` lists currently claimable tasks:
+
+```bash
+orch ready
+orch ls
+orch brief --task T1 --protocol
+```
+
+Good task boundaries:
+
+- one worker should normally finish within a handful of files and a few commits;
+- each task should own disjoint files when possible; parallel tasks that edit the same file will
+  create merge work later;
+- verification must not require interactive input, a browser, credentials, or a long-lived server
+  unless the command starts and stops that dependency itself;
+- write the full integration-sensitive test command, not merely a syntax check;
+- use `--deps` for order, not just as documentation.
+
+If a verification command creates build output, add it to the repository's `.gitignore` or make the
+command clean up after itself. Orchestrator-side cleanup does not remove output that the worker has
+already committed.
+
+### 4. Start the worker fleet
+
+Use Copilot:
+
+```bash
+orch run --agent copilot -j 3 --model auto
+```
+
+Use Claude:
+
+```bash
+orch run --agent claude -j 2 --model auto
+```
+
+`-j` limits concurrent task sessions. Ready tasks are claimed with leases, workers run in separate
+worktrees, and integration branch merges are serialized. Start with `-j 1`; increase it once tasks
+are known to be independent.
+
+Useful `run` controls:
+
+```bash
+# Persist a different context handover threshold.
+orch run --agent copilot --threshold 40 -j 2
+
+# Stop launching sessions after 8 attempts in this invocation.
+# Per-task retry count still comes from max_sessions in settings.
+orch run --agent copilot --max-sessions 8
+
+# Test another headless agent. It must read $ORCH_PROMPT_FILE itself.
+orch run --agent cmd --agent-cmd "/path/to/worker --non-interactive" -j 1
+```
+
+The Copilot adapter enables full permissions for the child session so the hooks can guide a
+non-interactive worker. Do not run it in an untrusted checkout.
+
+`orch run` continues until there is no runnable task, or the invocation-level
+`--max-sessions` cap is reached. Handoff creates a new worker session for the same task. A successful
+`done` task is merged into `orch/integration`, after which dependent tasks become ready.
+
+### 5. Understand what happens to a task
+
+For each task, `orch`:
+
+1. creates/reuses `orch/task/T1` and `<repo>.orch-wt/T1`;
+2. gives the worker a graph briefing and the standard worker protocol;
+3. starts a headless agent session and monitors context use;
+4. records notes, handoffs, and commits in `.orch/graph.db`;
+5. commits worker leftovers when the agent exits;
+6. runs the task's `--verify` command;
+7. if the worker called `orch complete` and verification passed, merges the task branch into
+   `orch/integration` and verifies the integration worktree;
+8. otherwise starts another session, or marks the task `stuck` at `max_sessions`.
+
+The soft context threshold is a request. The hard threshold is enforced by the PreToolUse hook: once
+reached, only `git` and `orch` commands are allowed. The worker should therefore commit, write
+`orch handoff`, and stop immediately rather than continue editing.
+
+Workers are instructed to use:
+
+```bash
+orch note progress "Added the parser and baseline tests"
+orch note decision "Read YAML through safe_load" --why "Avoid arbitrary object construction"
+orch note attempt "Tried parser X" --why "Did not support duplicate-key detection"
+orch note fact "parse_config raises ConfigError for malformed YAML" --files "src/config.py"
+
+orch handoff \
+  --state "Parser and happy-path tests are committed in abc1234; invalid-input case is unfinished." \
+  --next "Add the two malformed-YAML tests, fix error wrapping, then run the verify command." \
+  --verify "pytest -q tests/test_config.py"
+
+orch complete "Configuration parser implemented and verified"
+```
+
+Use `attempt` for approaches that should not be repeated. Do not use it merely because a context
+limit forced handoff.
+
+### 6. Monitor and inspect a run
+
+In another terminal, from the target repository:
+
+```bash
+orch ls
+orch ready
+orch show T1
+orch show S3
+orch brief --task T1
+orch graph > graph.mmd
+tail -f .orch/sessions/S3/agent.log
+```
+
+`orch ls` shows task state, readiness, dependencies, session count, handoff count, and `SPLIT?` when
+repeated handoffs suggest a task is too large. `orch show` prints a node and its graph edges. The raw
+session log is useful for debugging tool calls and hook denials.
+
+Task states are:
+
+- `open` — waiting for work, possibly blocked by dependencies;
+- `in_progress` — claimed by a live worker;
+- `done` — verify passed in both task and integration worktrees, and the branch was merged;
+- `stuck` — session/crash limit reached, human intervention needed.
+
+### 7. Resume or recover
+
+An interrupted `orch run` can normally be started again:
+
+```bash
+orch ls
+orch reap
+orch run --agent copilot -j 2
+```
+
+`reap` removes expired task claims. Active claims are renewed by heartbeat and are not reaped. Do
+not run `release` or `reset` while a worker is still alive.
+
+For a `stuck` task:
+
+```bash
+orch show T3
+orch brief --task T3
+git -C ../<repo>.orch-wt/T3 status --short
+git -C ../<repo>.orch-wt/T3 log --oneline
+```
+
+Fix the task definition or branch as needed, then:
+
+```bash
+orch reset T3
+orch run --agent copilot -j 1
+```
+
+If the task is too large, split it rather than repeatedly resetting:
+
+```bash
+# from inside a worker/session context
+orch subtask "Isolate parser error types" \
+  --accept "Error tests pass" \
+  --verify "pytest -q tests/test_errors.py"
+```
+
+Creating a subtask adds it to the graph and makes the current parent task wait for it. Subtasks start
+from `orch/integration`; they do not inherit the parent's uncommitted or unmerged work.
+
+If a task keeps failing merge verification, inspect the integration worktree directly:
+
+```bash
+git -C ../<repo>.orch-wt/_integration status --short
+git -C ../<repo>.orch-wt/_integration log --oneline -10
+```
+
+When several tasks need the same files, reduce parallelism or add dependencies. `-j` protects
+execution with a merge lock, but it cannot make independently authored conflicting changes
+semantically compatible.
+
+### 8. Review and land the result
+
+`orch` never pushes and never merges into your main branch automatically. Review the integration
+branch, then merge it from the original repository:
+
+```bash
+git diff main...orch/integration
+git log --oneline --decorate main..orch/integration
+git switch main
+git merge --no-ff orch/integration
+git status --short
+git push origin main
+```
+
+You can also review task branches individually:
+
+```bash
+git diff main...orch/task/T1
+git diff orch/task/T1..orch/integration
+```
+
+The durable automation state is in `.orch`. Because it is intentionally excluded from git, it is not
+transferred by clone, push, or the final integration merge. Back up `.orch/graph.db` and
+`.orch/settings.json` separately if the run history must survive workspace replacement.
+
+### 9. Change settings
+
+Edit `.orch/settings.json` directly between runs:
+
+```json
+{
+  "ctx_threshold": 50,
+  "ctx_window": 200000,
+  "ttl": 600,
+  "max_sessions": 4,
+  "split_after_handoffs": 2,
+  "ctx_hard_margin": 15,
+  "session_timeout": 3600
+}
+```
+
+- `ctx_threshold`: soft handoff threshold, percent;
+- `ctx_hard_margin`: added to the threshold before other tools are denied;
+- `ctx_window`: fallback/Claude context size; set it to the selected model's real limit;
+- `ttl`: lease duration in seconds; heartbeat renews it while the worker/verification runs;
+- `max_sessions`: session and worker-crash limit per task;
+- `split_after_handoffs`: number after which the briefing recommends splitting;
+- `session_timeout`: maximum lifetime of one worker process.
+
+For a model with a 1M context window, set `ctx_window` to `1000000` for Claude. Copilot reports
+`maxPromptTokens` in its usage events, so the measured value overrides the fallback.
 
 ## How agents are wired
 
