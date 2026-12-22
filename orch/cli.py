@@ -1,0 +1,366 @@
+"""orch — graph-backed task orchestrator with context-aware handover between agent sessions."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+from . import brief, ctx, gitops
+from .project import INTEGRATION_BRANCH, Project
+from .store import Store
+
+
+def _csv(s):
+    return [x.strip() for x in (s or "").split(",") if x.strip()]
+
+
+def _open(args):
+    p = Project.find(getattr(args, "repo", None))
+    if not p.db_path.exists() and args.cmd != "init":
+        sys.exit(f"no orch project in {p.repo}; run `orch init`")
+    return p, Store(p.db_path)
+
+
+def _current(args, p, st, payload_cwd=None):
+    """Task/session of the calling worker: env first, then infer from the worktree we are in."""
+    tid = getattr(args, "task", None) or os.environ.get("ORCH_TASK")
+    sid = os.environ.get("ORCH_SESSION")
+    if not tid:
+        cwd = Path(payload_cwd or os.getcwd()).resolve()
+        try:
+            rel = cwd.relative_to(p.wt_root.resolve())
+            tid = rel.parts[0] if rel.parts and st.node(rel.parts[0]) else None
+        except ValueError:
+            pass
+    if tid and not sid:
+        c = st.claim_of(tid)
+        sid = c["session_id"] if c else None
+    return tid, sid
+
+
+def cmd_init(a):
+    p = Project.find(a.repo)
+    p.init()
+    s = p.settings()
+    for k in ("ctx_threshold", "ctx_window", "ttl", "max_sessions"):
+        if getattr(a, k) is not None:
+            setattr(s, k, getattr(a, k))
+    p.save_settings(s)
+    Store(p.db_path).close()
+    print(f"initialized {p.state}\n  integration branch: {INTEGRATION_BRANCH} (worktree {p.base_wt})\n"
+          f"  settings: {json.dumps(s.__dict__)}")
+
+
+def cmd_task_add(a):
+    p, st = _open(a)
+    try:
+        tid = st.add_task(a.title, body=a.body or "", accept=a.accept or "", verify=a.verify or "",
+                          deps=_csv(a.deps), files=_csv(a.files))
+    except KeyError as e:
+        sys.exit(f"error: {e.args[0]}")
+    print(tid)
+
+
+def cmd_subtask(a):
+    p, st = _open(a)
+    parent, sid = _current(a, p, st)
+    if not parent:
+        sys.exit("subtask must be called from a worker session (ORCH_TASK) or with --task")
+    tid = st.add_task(a.title, body=a.body or "", accept=a.accept or "", verify=a.verify or "",
+                      files=_csv(a.files), parent=parent)
+    st.add_note("decision", parent, sid, f"split off subtask {tid}: {a.title}")
+    print(f"{tid} (task {parent} now waits for it)")
+
+
+def cmd_ls(a):
+    p, st = _open(a)
+    ready = {t["id"] for t in st.ready_tasks()}
+    for t in st.nodes("task"):
+        deps = st.out(t["id"], "depends_on")
+        c = st.claim_of(t["id"])
+        flags = []
+        if t["id"] in ready:
+            flags.append("READY")
+        if c:
+            flags.append(f"claimed:{c['session_id'] or c['owner']}")
+        n_s, n_h = len(st.sessions(t["id"])), len(st.handoffs(t["id"]))
+        if n_s:
+            flags.append(f"sessions={n_s} handoffs={n_h}")
+        if n_h >= p.settings().split_after_handoffs and t["status"] != "done":
+            flags.append("SPLIT?")
+        print(f"{t['id']:>5} {t['status']:<11} {t['title'][:60]:<60} "
+              f"{'deps=' + ','.join(deps) if deps else '':<14} {' '.join(flags)}")
+
+
+def cmd_ready(a):
+    p, st = _open(a)
+    for t in st.ready_tasks():
+        print(f"{t['id']}\t{t['title']}")
+
+
+def cmd_brief(a):
+    p, st = _open(a)
+    tid, sid = _current(a, p, st)
+    if not tid:
+        sys.exit("which task? pass --task")
+    print(brief.build(st, p, tid, sid) + (brief.PROTOCOL if a.protocol else ""))
+
+
+def cmd_note(a):
+    p, st = _open(a)
+    tid, sid = _current(a, p, st)
+    if not tid:
+        sys.exit("no current task (ORCH_TASK) — pass --task")
+    data = {}
+    files = _csv(a.files)
+    if files:
+        data["files"] = files
+    if a.kind == "fact":
+        try:
+            data["commit"] = gitops.head(os.getcwd())
+        except gitops.GitError:
+            pass
+    print(st.add_note(a.kind, tid, sid, a.text, why=a.why or "", data=data))
+
+
+def cmd_handoff(a):
+    p, st = _open(a)
+    tid, sid = _current(a, p, st)
+    if not tid:
+        sys.exit("no current task (ORCH_TASK) — pass --task")
+    parts = []
+    if a.state:
+        parts.append(f"**State:** {a.state}")
+    if a.next:
+        parts.append(f"**Next steps:** {a.next}")
+    if a.verify:
+        parts.append(f"**How to check:** {a.verify}")
+    if a.message:
+        parts.append(a.message)
+    if a.file:
+        parts.append(Path(a.file).read_text())
+    if not parts:
+        sys.exit("empty handoff: give --state/--next/--verify/-m/--file")
+    body = "\n".join(parts)
+    hid = st.add_handoff(tid, sid, body, data={"head": _head_or_none()})
+    print(f"{hid} recorded for {tid}. Now end your turn.")
+
+
+def cmd_complete(a):
+    p, st = _open(a)
+    tid, sid = _current(a, p, st)
+    if not tid or not sid:
+        sys.exit("complete must be called from a worker session")
+    st.update_node(sid, data={"completed": a.summary})
+    st.add_note("progress", tid, sid, f"claimed complete: {a.summary}")
+    print(f"{tid}: completion recorded; the orchestrator will run the verify command. End your turn now.")
+
+
+def cmd_show(a):
+    p, st = _open(a)
+    n = st.node(a.id)
+    if not n:
+        sys.exit(f"unknown node {a.id}")
+    print(json.dumps(n, indent=2, default=str))
+    rows = st.db.execute("SELECT 'out' d, kind, dst other FROM edges WHERE src=? "
+                         "UNION ALL SELECT 'in', kind, src FROM edges WHERE dst=?", (a.id, a.id)).fetchall()
+    for r in rows:
+        o = st.node(r["other"])
+        print(f"  {'->' if r['d'] == 'out' else '<-'} {r['kind']:<10} {r['other']:<12} {(o or {}).get('title', '')[:70]}")
+
+
+def cmd_claim(a):
+    p, st = _open(a)
+    ok = st.claim(a.id, a.owner, a.ttl or p.settings().ttl)
+    print("claimed" if ok else "not available")
+    sys.exit(0 if ok else 1)
+
+
+def cmd_release(a):
+    p, st = _open(a)
+    st.release(a.id)
+    t = st.node(a.id)
+    if t and t["status"] == "in_progress":
+        st.update_node(a.id, status="open")
+    print("released")
+
+
+def cmd_reset(a):
+    p, st = _open(a)
+    st.update_node(a.id, status="open")
+    st.release(a.id)
+    print(f"{a.id} -> open")
+
+
+def cmd_reap(a):
+    p, st = _open(a)
+    print("\n".join(st.reap()) or "nothing expired")
+
+
+def cmd_run(a):
+    from .runner import Runner
+    p, st = _open(a)
+    st.close()
+    s = p.settings()
+    if a.threshold:
+        s.ctx_threshold = a.threshold
+        p.save_settings(s)
+    if a.agent == "cmd" and not a.agent_cmd:
+        sys.exit("--agent cmd requires --agent-cmd")
+    r = Runner(p, agent=a.agent, parallel=a.parallel, model=a.model, agent_cmd=a.agent_cmd, max_total=a.max_sessions)
+    by = r.run()
+    sys.exit(0 if set(by) <= {"done"} else 2)
+
+
+def cmd_hook(a):
+    raw = sys.stdin.read()
+    try:
+        payload = json.loads(raw) if raw.strip() else {}
+    except ValueError:
+        payload = {}
+    try:
+        p = Project.find()
+        if not p.db_path.exists():
+            return
+        st = Store(p.db_path)
+        env = dict(os.environ)
+        if not env.get("ORCH_SESSION"):
+            tid, sid = _current(argparse.Namespace(task=None), p, st, payload.get("cwd"))
+            env.update({k: v for k, v in (("ORCH_TASK", tid), ("ORCH_SESSION", sid)) if v})
+        out = ctx.handle(a.event, payload, st, p, env)
+    except Exception as e:  # a broken hook must never break the agent
+        print(f"orch hook error: {e!r}", file=sys.stderr)
+        return
+    if out:
+        print(json.dumps(out))
+
+
+def cmd_graph(a):
+    p, st = _open(a)
+    kinds = set(_csv(a.kinds)) if a.kinds else {"task", "session", "handoff", "decision", "attempt"}
+    nodes = [dict(r) for r in st.db.execute("SELECT id, kind, title, status FROM nodes")]
+    nodes = [n for n in nodes if n["kind"] in kinds]
+    ids = {n["id"] for n in nodes}
+    edges = [dict(r) for r in st.db.execute("SELECT src, dst, kind FROM edges")
+             if r["src"] in ids and r["dst"] in ids]
+    shape = {"task": ('["', '"]'), "session": ('("', '")'), "handoff": ('>"', '"]'),
+             "decision": ('{{"', '"}}'), "attempt": ('[/"', '/]')}
+    safe = lambda s: s.replace(":", "_").replace("-", "_")
+    print("graph LR")
+    for n in nodes:
+        l, r = shape.get(n["kind"], ('["', '"]'))
+        label = f"{n['id']} {n['status']}<br/>{n['title'][:40]}".replace('"', "'")
+        print(f"  {safe(n['id'])}{l}{label}{r}")
+    for e in edges:
+        print(f"  {safe(e['src'])} -->|{e['kind']}| {safe(e['dst'])}")
+
+
+def _head_or_none():
+    try:
+        return gitops.head(os.getcwd())
+    except gitops.GitError:
+        return None
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="orch", description=__doc__)
+    ap.add_argument("--repo", help="target git repo (default: cwd or $ORCH_REPO)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("init", help="set up .orch/ and the integration branch/worktree")
+    s.add_argument("--ctx-threshold", type=int)
+    s.add_argument("--ctx-window", type=int)
+    s.add_argument("--ttl", type=int)
+    s.add_argument("--max-sessions", type=int)
+    s.set_defaults(fn=cmd_init)
+
+    s = sub.add_parser("add", help="add a task")
+    s.add_argument("title")
+    s.add_argument("--body", "-b")
+    s.add_argument("--accept", help="acceptance criteria")
+    s.add_argument("--verify", help="shell command; exit 0 = task done")
+    s.add_argument("--deps", help="comma-separated task ids")
+    s.add_argument("--files", help="comma-separated files in scope")
+    s.set_defaults(fn=cmd_task_add)
+
+    s = sub.add_parser("subtask", help="(worker) split off a subtask the current task will wait for")
+    s.add_argument("title")
+    s.add_argument("--body", "-b")
+    s.add_argument("--accept")
+    s.add_argument("--verify")
+    s.add_argument("--files")
+    s.add_argument("--task")
+    s.set_defaults(fn=cmd_subtask)
+
+    sub.add_parser("ls", help="list tasks").set_defaults(fn=cmd_ls)
+    sub.add_parser("ready", help="tasks that can be claimed now").set_defaults(fn=cmd_ready)
+
+    s = sub.add_parser("brief", help="print the handover briefing for a task")
+    s.add_argument("--task")
+    s.add_argument("--protocol", action="store_true", help="append worker protocol")
+    s.set_defaults(fn=cmd_brief)
+
+    s = sub.add_parser("note", help="(worker) record decision|attempt|fact|progress")
+    s.add_argument("kind", choices=["decision", "attempt", "fact", "progress"])
+    s.add_argument("text")
+    s.add_argument("--why")
+    s.add_argument("--files")
+    s.add_argument("--task")
+    s.set_defaults(fn=cmd_note)
+
+    s = sub.add_parser("handoff", help="(worker) write a handoff for the next session")
+    s.add_argument("--state")
+    s.add_argument("--next")
+    s.add_argument("--verify")
+    s.add_argument("-m", "--message")
+    s.add_argument("--file")
+    s.add_argument("--task")
+    s.set_defaults(fn=cmd_handoff)
+
+    s = sub.add_parser("complete", help="(worker) claim the task is finished; verify decides")
+    s.add_argument("summary")
+    s.add_argument("--task")
+    s.set_defaults(fn=cmd_complete)
+
+    s = sub.add_parser("show", help="show a node and its edges")
+    s.add_argument("id")
+    s.set_defaults(fn=cmd_show)
+
+    s = sub.add_parser("claim", help="take a TTL lease on a task (manual use)")
+    s.add_argument("id")
+    s.add_argument("--owner", default=f"manual-{os.getpid()}")
+    s.add_argument("--ttl", type=int)
+    s.set_defaults(fn=cmd_claim)
+    s = sub.add_parser("release")
+    s.add_argument("id")
+    s.set_defaults(fn=cmd_release)
+    s = sub.add_parser("reset", help="reopen a stuck task")
+    s.add_argument("id")
+    s.set_defaults(fn=cmd_reset)
+    sub.add_parser("reap", help="drop expired leases").set_defaults(fn=cmd_reap)
+
+    s = sub.add_parser("run", help="run the orchestrator loop")
+    s.add_argument("--agent", choices=["copilot", "claude", "cmd"], default="copilot")
+    s.add_argument("--agent-cmd", help="for --agent cmd: executable; prompt in $ORCH_PROMPT_FILE")
+    s.add_argument("--model")
+    s.add_argument("--parallel", "-j", type=int, default=1)
+    s.add_argument("--max-sessions", type=int, help="stop starting new sessions after this many")
+    s.add_argument("--threshold", type=int, help="context %% that triggers handoff (saved to settings)")
+    s.set_defaults(fn=cmd_run)
+
+    s = sub.add_parser("hook", help="(agent hook) read hook JSON on stdin")
+    s.add_argument("event", choices=["pre", "post", "stop", "start"])
+    s.set_defaults(fn=cmd_hook)
+
+    s = sub.add_parser("graph", help="export the graph as Mermaid")
+    s.add_argument("--kinds", help="comma-separated node kinds (default: task,session,handoff,decision,attempt)")
+    s.set_defaults(fn=cmd_graph)
+
+    a = ap.parse_args(argv)
+    a.fn(a)
+
+
+if __name__ == "__main__":
+    main()

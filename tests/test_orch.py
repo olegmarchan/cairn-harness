@@ -1,0 +1,211 @@
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from orch import ctx, gitops  # noqa: E402
+from orch.brief import build  # noqa: E402
+from orch.project import INTEGRATION_BRANCH, Project  # noqa: E402
+from orch.runner import Runner  # noqa: E402
+from orch.store import Store  # noqa: E402
+
+FAKE = f"{sys.executable} {ROOT / 'tests' / 'fake_agent.py'}"
+
+
+def make_repo(tmp):
+    repo = Path(tmp) / "repo"
+    repo.mkdir()
+    for c in (["init", "-q", "-b", "main"], ["config", "user.email", "t@t"], ["config", "user.name", "t"]):
+        subprocess.run(["git", *c], cwd=repo, check=True)
+    (repo / "README").write_text("x\n")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True)
+    return repo
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = make_repo(self.tmp.name)
+        os.environ["ORCH_WT_ROOT"] = str(Path(self.tmp.name) / "wt")
+        os.environ.pop("ORCH_REPO", None)
+        self.p = Project(self.repo)
+        self.p.init()
+        self.st = Store(self.p.db_path)
+
+    def tearDown(self):
+        self.st.close()
+        os.environ.pop("ORCH_WT_ROOT", None)
+        self.tmp.cleanup()
+
+
+class StoreTests(Base):
+    def test_ready_respects_deps_and_leases(self):
+        a = self.st.add_task("a")
+        b = self.st.add_task("b", deps=[a])
+        self.assertEqual([t["id"] for t in self.st.ready_tasks()], [a])
+        self.assertTrue(self.st.claim(a, "w1", ttl=100))
+        self.assertFalse(self.st.claim(a, "w2", ttl=100))
+        self.assertEqual(self.st.ready_tasks(), [])
+        # an expired lease (dead worker) puts the task back into the queue
+        self.assertEqual(self.st.reap(now=time.time() + 101), [a])
+        self.assertTrue(self.st.claim(a, "w2", ttl=100))
+        self.st.update_node(a, status="done")
+        self.st.release(a)
+        self.assertEqual([t["id"] for t in self.st.ready_tasks()], [b])
+
+
+    def test_add_task_with_unknown_dep_creates_nothing(self):
+        with self.assertRaises(KeyError):
+            self.st.add_task("x", deps=["T99"])
+        self.assertEqual(self.st.nodes("task"), [])
+
+
+class RunnerFailureTests(Base):
+    def setUp(self):
+        super().setUp()
+        s = self.p.settings()
+        s.max_sessions = 2
+        self.p.save_settings(s)
+
+    def test_crashing_worker_ends_stuck_instead_of_looping(self):
+        tid = self.st.add_task("simple")
+        r = Runner(self.p, agent="cmd", agent_cmd=FAKE, log=lambda m: None)
+        r.adapter.prepare = lambda *a: (_ for _ in ()).throw(RuntimeError("boom"))
+        r.run()
+        t = self.st.node(tid)
+        self.assertEqual((t["status"], t["data"]["crashes"]), ("stuck", 2))
+        self.assertIsNone(self.st.claim_of(tid))
+
+    def test_failed_noop_merge_does_not_roll_back_earlier_merge(self):
+        a = self.st.add_task("simple A", verify="test -f T1.txt")
+        # passes in the task worktree, fails in the integration worktree; agent commits nothing
+        self.st.add_task("liar B", deps=[a],
+                         verify='test "$(git rev-parse --abbrev-ref HEAD)" != orch/integration')
+        Runner(self.p, agent="cmd", agent_cmd=FAKE, log=lambda m: None).run()
+        self.assertTrue((self.p.base_wt / "T1.txt").exists())
+        self.assertEqual(self.st.node("T2")["status"], "stuck")
+
+
+class HookTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.tid = self.st.add_task("t")
+        self.sid = self.st.start_session(self.tid, "copilot", "o")
+        self.env = {"ORCH_TASK": self.tid, "ORCH_SESSION": self.sid, "ORCH_AGENT": "copilot",
+                    "ORCH_CTX_THRESHOLD": "60"}
+
+    def h(self, ev, payload, **env):
+        return ctx.handle(ev, payload, self.st, self.p, {**self.env, **env})
+
+    def test_post_nudges_once_above_threshold_in_agent_format(self):
+        self.assertIsNone(self.h("post", {"ctx_pct": 30}))
+        self.assertIn("handoff", self.h("post", {"ctx_pct": 61})["additionalContext"])
+        self.assertIsNone(self.h("post", {"ctx_pct": 62}))  # no spam on every tool call
+        self.assertIsNotNone(self.h("post", {"ctx_pct": 67}))
+        out = self.h("post", {"ctx_pct": 80}, ORCH_AGENT="claude")
+        self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "PostToolUse")
+
+    def test_pre_denies_non_orch_tools_above_hard_limit(self):
+        bash = lambda c: {"tool_name": "Bash", "tool_input": {"command": c}}
+        self.h("post", {"ctx_pct": 74})
+        self.assertIsNone(self.h("pre", bash("pytest")))  # below threshold + hard margin (60+15)
+        self.h("post", {"ctx_pct": 80})
+        self.assertEqual(self.h("pre", bash("pytest; git status"))["permissionDecision"], "deny")
+        self.assertIn("hookSpecificOutput", self.h("pre", {"tool_name": "Edit", "tool_input": {}}, ORCH_AGENT="claude"))
+        self.assertIsNone(self.h("pre", bash('git commit -am "wip; part 1" && orch handoff --next "a | b"')))
+        self.st.add_handoff(self.tid, self.sid, "x")
+        self.assertIsNone(self.h("pre", bash("pytest")))
+
+    def test_stop_blocked_until_handoff_or_complete(self):
+        self.assertEqual(self.h("stop", {})["decision"], "block")
+        self.assertIsNone(self.h("stop", {"stop_hook_active": True}))
+        self.st.add_handoff(self.tid, self.sid, "x")
+        self.assertIsNone(self.h("stop", {}))
+
+    def test_measure_from_real_transcript_formats(self):
+        d = Path(self.tmp.name)
+        cl = d / "claude.jsonl"
+        cl.write_text("\n".join(json.dumps(o) for o in [
+            {"type": "assistant", "message": {"usage": {"input_tokens": 10, "cache_read_input_tokens": 90000,
+                                                         "cache_creation_input_tokens": 10000}}},
+            {"type": "assistant", "isSidechain": True, "message": {"usage": {"input_tokens": 5}}},
+            {"type": "user", "message": {"content": "x"}}]))
+        self.assertEqual(ctx.measure("claude", {"transcript_path": str(cl)}, 200000)[0], 50)
+        cp = d / "events.jsonl"
+        cp.write_text("\n".join(json.dumps(o) for o in [
+            {"type": "session.usage_record", "data": {"usage": {"inputTokens": 50000, "maxPromptTokens": 200000}}},
+            {"type": "session.usage_record", "data": {"usage": {"inputTokens": 150000, "maxPromptTokens": 200000}}},
+            {"type": "assistant.message", "data": {}}]))
+        self.assertEqual(ctx.measure("copilot", {"transcript_path": str(cp)}, 1)[0], 75)
+
+
+class BriefTests(Base):
+    def test_fact_goes_stale_when_its_file_changes(self):
+        tid = self.st.add_task("t")
+        wt = gitops.ensure_worktree(self.p.repo, self.p.task_wt(tid), self.p.task_branch(tid), INTEGRATION_BRANCH)
+        (wt / "a.py").write_text("1")
+        gitops.commit_all(wt, "a")
+        self.st.add_note("fact", tid, None, "a is 1", data={"files": ["a.py"], "commit": gitops.head(wt)})
+        self.assertNotIn("STALE", build(self.st, self.p, tid))
+        (wt / "a.py").write_text("2")
+        gitops.commit_all(wt, "a2")
+        self.assertIn("STALE", build(self.st, self.p, tid))
+
+
+class EndToEnd(Base):
+    def test_fleet_with_handover(self):
+        s = self.p.settings()
+        s.max_sessions = 2
+        s.ttl = 30
+        self.p.save_settings(s)
+        A = self.st.add_task("simple A", verify="test -f T1.txt && touch build-artifact.tmp")
+        B = self.st.add_task("long B", deps=[A], verify="touch build-artifact.tmp; grep -q part2 T2.txt")
+        C = self.st.add_task("crash C", verify="grep -q done T3.txt")
+        D = self.st.add_task("liar D", verify="false")
+        E = self.st.add_task("split E", verify="test -f T5.txt")
+
+        by = Runner(self.p, agent="cmd", agent_cmd=FAKE, parallel=3, log=lambda m: None).run()
+        st = self.st
+        status = {t["id"]: t["status"] for t in st.nodes("task")}
+        self.assertEqual(status, {A: "done", B: "done", C: "done", D: "stuck", E: "done", "T6": "done"}, by)
+
+        # context handover: nudge only above threshold, stop blocked before handoff, allowed after
+        low, high = json.loads((self.p.state / f"hooks-{B}.json").read_text())
+        self.assertIsNone(low)
+        self.assertIn("75% full", high["hookSpecificOutput"]["additionalContext"])
+        self.assertEqual(json.loads((self.p.state / f"stop-{B}.json").read_text())["decision"], "block")
+        self.assertIsNone(json.loads((self.p.state / f"stop2-{B}.json").read_text()))
+
+        # the second session of B got the handoff, decisions and failed attempts from the graph
+        second = (self.p.state / f"briefs-{B}.log").read_text().split("=====")[1]
+        for needle in ("NEXT-STEP-MARKER", "write in two parts", "single pass", "context ran out",
+                       "Dependencies", "simple A"):
+            self.assertIn(needle, second)
+        self.assertEqual(len(st.sessions(B)), 2)
+
+        # crash -> automatic handoff, then recovery
+        self.assertTrue(st.handoffs(C)[0]["data"].get("auto"))
+        # liar -> recorded failed attempts, never merged
+        self.assertTrue(any("verify failed" in a["title"] for a in st.notes(D, "attempt")))
+
+        base = self.p.base_wt
+        self.assertEqual((base / "T2.txt").read_text(), "part1\npart2\n")  # incl. auto-committed leftover
+        for f in ("T1.txt", "T3.txt", "T5.txt", "T6.txt"):
+            self.assertTrue((base / f).exists(), f)
+        self.assertFalse((base / "T4.txt").exists())
+        self.assertEqual(gitops.git(base, "status", "--porcelain"), "")  # verify artifacts cleaned up
+        self.assertNotIn("build-artifact.tmp", gitops.git(base, "ls-files"))
+        self.assertNotIn(".orch", gitops.git(base, "ls-files"))
+        self.assertNotIn(".github/hooks", gitops.git(base, "ls-files"))
+
+
+if __name__ == "__main__":
+    unittest.main()
