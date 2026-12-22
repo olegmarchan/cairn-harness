@@ -42,7 +42,7 @@ def _current(args, p, st, payload_cwd=None):
 
 def cmd_init(a):
     p = Project.find(a.repo)
-    p.init()
+    p.init(install_agent_guidance=not a.no_agent_guidance)
     s = p.settings()
     for k in ("ctx_threshold", "ctx_window", "ttl", "max_sessions"):
         if getattr(a, k) is not None:
@@ -50,7 +50,8 @@ def cmd_init(a):
     p.save_settings(s)
     Store(p.db_path).close()
     print(f"initialized {p.state}\n  integration branch: {INTEGRATION_BRANCH} (worktree {p.base_wt})\n"
-          f"  settings: {json.dumps(s.__dict__)}")
+          f"  settings: {json.dumps(s.__dict__)}\n"
+          f"  planner guidance: {'installed/updated' if not a.no_agent_guidance else 'skipped'}")
 
 
 def cmd_task_add(a):
@@ -274,6 +275,8 @@ def main(argv=None):
     s.add_argument("--ctx-window", type=int)
     s.add_argument("--ttl", type=int)
     s.add_argument("--max-sessions", type=int)
+    s.add_argument("--no-agent-guidance", action="store_true",
+                   help="do not install/update Copilot and Claude planner instructions")
     s.set_defaults(fn=cmd_init)
 
     s = sub.add_parser("add", help="add a task")

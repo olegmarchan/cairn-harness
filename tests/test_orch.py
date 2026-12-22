@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT))
 
 from orch import ctx, gitops  # noqa: E402
 from orch.brief import build  # noqa: E402
+from orch.guidance import MARK_BEGIN  # noqa: E402
 from orch.project import INTEGRATION_BRANCH, Project  # noqa: E402
 from orch.runner import Runner  # noqa: E402
 from orch.store import Store  # noqa: E402
@@ -47,6 +48,42 @@ class Base(unittest.TestCase):
 
 
 class StoreTests(Base):
+    def test_init_installs_shared_planner_guidance(self):
+        self.assertIn(MARK_BEGIN, (self.repo / ".github/copilot-instructions.md").read_text())
+        self.assertIn(MARK_BEGIN, (self.repo / "CLAUDE.md").read_text())
+        skill = self.repo / ".claude/skills/orch-orchestrator/SKILL.md"
+        self.assertIn("name: orch-orchestrator", skill.read_text())
+        self.assertIn("Keep this planning session thin",
+                      (self.repo / ".github/copilot-instructions.md").read_text())
+
+    def test_guidance_preserves_existing_instructions_and_is_idempotent(self):
+        copilot = self.repo / ".github/copilot-instructions.md"
+        copilot.write_text("# Existing guidance\nKeep this line.\n\n" + copilot.read_text())
+        before_tail = copilot.read_text()
+        self.p.init()
+        text = copilot.read_text()
+        self.assertTrue(text.startswith("# Existing guidance\nKeep this line."))
+        self.assertEqual(text.count(MARK_BEGIN), 1)
+        self.p.init()
+        self.assertEqual((self.repo / ".github/copilot-instructions.md").read_text(), text)
+        self.assertIn("Keep this line", before_tail)
+
+    def test_init_does_not_overwrite_foreign_orch_skill(self):
+        skill = self.repo / ".claude/skills/orch-orchestrator/SKILL.md"
+        skill.write_text("---\nname: orch\ndescription: Team-specific workflow\n---\nCustom text.\n")
+        self.p.init()
+        self.assertIn("Custom text.", skill.read_text())
+        self.assertNotIn("BEGIN ORCH MANAGED SKILL", skill.read_text())
+
+    def test_init_can_skip_agent_guidance(self):
+        other_parent = Path(self.tmp.name) / "other-parent"
+        other_parent.mkdir()
+        other = make_repo(other_parent)
+        Project(other).init(install_agent_guidance=False)
+        self.assertFalse((other / "CLAUDE.md").exists())
+        self.assertFalse((other / ".github/copilot-instructions.md").exists())
+        self.assertFalse((other / ".claude/skills/orch-orchestrator/SKILL.md").exists())
+
     def test_ready_respects_deps_and_leases(self):
         a = self.st.add_task("a")
         b = self.st.add_task("b", deps=[a])

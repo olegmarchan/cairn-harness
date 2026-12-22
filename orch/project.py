@@ -6,7 +6,7 @@ import os
 from dataclasses import dataclass, asdict
 from pathlib import Path
 
-from . import gitops
+from . import gitops, guidance
 
 STATE_DIR = ".orch"
 INTEGRATION_BRANCH = "orch/integration"
@@ -59,7 +59,7 @@ class Project:
         d.mkdir(parents=True, exist_ok=True)
         return d
 
-    def init(self):
+    def init(self, install_agent_guidance=True):
         self.state.mkdir(exist_ok=True)
         gitops.add_exclude(self.repo, f"/{STATE_DIR}/", "/.github/hooks/orch.json")
         if not gitops.ok(self.repo, "rev-parse", "--verify", "--quiet", "HEAD"):
@@ -69,3 +69,5 @@ class Project:
         gitops.ensure_worktree(self.repo, self.base_wt, INTEGRATION_BRANCH, INTEGRATION_BRANCH)
         if not self.settings_path.exists():
             self.save_settings(Settings())
+        if install_agent_guidance:
+            guidance.install(self.repo)

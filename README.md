@@ -35,6 +35,44 @@ handoff|decision|attempt|fact|progress ─for→ task, ─by→ session
 commit ─for→ task, ─touches→ file        task ─scope→ file        fact ─about→ file
 ```
 
+## How the initial planner learns to use `orch`
+
+`orch init` installs project-level guidance for both planners:
+
+- `.github/copilot-instructions.md` for Copilot CLI;
+- `CLAUDE.md` for Claude Code;
+- `.claude/skills/orch-orchestrator/SKILL.md`, a shared detailed skill that Copilot and Claude can load.
+
+The bootstrap files are short and tell the initial model to stay in a planning/coordination role
+and use the graph for non-trivial work. The skill contains the detailed workflow: inspect the
+repository, create verifiable tasks, review the dependency graph, run the worker fleet, recover
+stuck tasks, and review `orch/integration`.
+
+Existing instruction files are not overwritten. `orch init` appends or replaces only a block between
+`<!-- BEGIN ORCH PROJECT GUIDANCE -->` and `<!-- END ORCH PROJECT GUIDANCE -->`; all other project
+instructions remain intact. The operation is idempotent, so it is safe to run `init` again when
+upgrading the prototype.
+
+The recommended bootstrap sequence for a new repository is therefore:
+
+```bash
+cd /path/to/target-repo
+orch init
+
+# Start a fresh planner only after init so it sees the project instructions:
+copilot
+# or:
+claude
+```
+
+Then ask normally, for example: “Plan and implement feature X.” The planner should inspect the repo,
+populate `orch`, show the resulting task graph, and start `orch run` when execution is approved.
+For an opt-out, `orch init --no-agent-guidance` skips all three files; the orchestrator still works,
+but the initial model will not receive the automatic planning policy.
+
+Do not put the full workflow into a personal/global instruction unless `orch` is intended to govern
+all repositories. Project-local instructions are safer: they activate only after `init`.
+
 ## Run a real project
 
 The command is named **`orch`**. Run it from a target repository after adding this prototype's `bin`
@@ -113,6 +151,10 @@ orch init \
 - branch `orch/integration`, initially pointing at the current `HEAD`;
 - a sibling worktree directory `<repo>.orch-wt/`, with `_integration` for the integration branch and
   one directory per task, such as `<repo>.orch-wt/T1`.
+
+It also installs the project-local planner guidance described above. These instruction and skill
+files are part of the target repository, so commit them if the team should use `orch` after clone.
+Use `--no-agent-guidance` if only local experimentation is wanted.
 
 `.orch` and the generated Copilot hook are excluded locally through `.git/info/exclude`; they are
 not committed into task branches. Set `ORCH_WT_ROOT` before `init` if task worktrees must live elsewhere:
