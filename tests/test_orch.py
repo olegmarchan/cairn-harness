@@ -32,6 +32,29 @@ def make_repo(tmp):
     return repo
 
 
+class LauncherTests(unittest.TestCase):
+    def test_launcher_resolves_symlink_from_outside_repository(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bindir = Path(tmp) / "home" / ".local" / "bin"
+            bindir.mkdir(parents=True)
+            link = bindir / "orch"
+            link.symlink_to(ROOT / "bin" / "orch")
+            p = subprocess.run([str(link), "--help"], cwd=tmp, capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("graph-backed task orchestrator", p.stdout)
+
+    def test_launcher_resolves_relative_symlink_chains(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            (t / "bin").mkdir()
+            link1 = t / "bin" / "orch"
+            link2 = t / "orch-current"
+            link2.symlink_to(ROOT / "bin" / "orch")
+            link1.symlink_to("../orch-current")
+            p = subprocess.run([str(link1), "--help"], cwd=t, capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
