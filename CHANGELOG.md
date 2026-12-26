@@ -25,6 +25,7 @@ First public release (prototype).
 - `orch graph` (Mermaid and Graphviz DOT) and `orch viz`: an interactive, self-contained HTML view with a task
   DAG, a per-task graph and a session timeline, and a live mode (`orch viz --serve`).
 - Installable package: `pipx install git+https://github.com/olegmarchan/cairn-harness.git`.
+- A reproducible demo (`examples/demo.sh`) and a recorded real run with Claude Code in the README.
 
 ### Known limitations
 

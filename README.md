@@ -7,6 +7,58 @@ with a fresh context window, continues the work instead of starting over. The co
 Prototype. Python 3.9+ (stdlib only), SQLite, git worktrees. Workers: Copilot CLI (`copilot -p`),
 Claude Code (`claude -p`), the CodeMie Claude wrapper (`codemie-claude`), or any command.
 
+## See it work
+
+Three small tasks, run by real Claude Code sessions (`examples/demo.sh` reproduces this): T1 and T2 are independent
+and run in parallel, T3 depends on both.
+
+![Task DAG: T3 waits for T1 and T2](docs/img/tasks.png)
+
+T1 is where the harness earns its keep. Its first session (S1) reached 61% of its context window, the hard limit
+for this run, so it was stopped from doing anything but `git` and `orch`. It had committed `slugify.py` but not the
+tests, so `verify` failed and the task was **not** marked done. Instead S1 wrote a handoff, and a fresh session
+(S3) started from a briefing built from the graph, wrote the tests, and passed `verify`:
+
+> **State:** `slugify.py` is implemented and committed (`f8957f2`). `test_slugify.py` has not been created yet.
+> **Next steps:** 1. Create `test_slugify.py` using `unittest` with at least 8 test cases covering: basic
+> lowercasing/spaces, accented characters (NFKD folding), punctuation runs ... 2. Run `python3 -m unittest -q
+> test_slugify` and verify all tests pass. 3. Commit, record notes, then `orch complete`.
+> **Read:** `slugify.py:1-36` **Skip:** `README.md`, `.gitignore` **Changed behaviour:** none (new module)
+
+![Session timeline: S1 hands off at the hard limit, S3 finishes T1, T3 starts after T1 and T2](docs/img/timeline.png)
+
+![Graph around T1: both sessions, the handoff, decisions, facts and commits](docs/img/task-graph.png)
+
+<details>
+<summary>The <code>orch run</code> output of this run</summary>
+
+```
+[orch 21:04:34] T2: session S2 (claude) in /private/tmp/demo-textkit.orch-wt/T2
+[orch 21:04:34] T1: session S1 (claude) in /private/tmp/demo-textkit.orch-wt/T1
+[orch 21:06:50] T2: S2 exit=0 completed=True handoff=- verify=pass ctx_max=41%
+[orch 21:06:50] T2: DONE, merged into orch/integration
+[orch 21:08:03] T1: S1 exit=0 completed=False handoff=H1 verify=FAIL ctx_max=61%
+[orch 21:08:04] T1: session S3 (claude) in /private/tmp/demo-textkit.orch-wt/T1
+[orch 21:09:46] T1: S3 exit=0 completed=True handoff=- verify=pass ctx_max=40%
+[orch 21:09:46] T1: DONE, merged into orch/integration
+[orch 21:09:46] T3: session S4 (claude) in /private/tmp/demo-textkit.orch-wt/T3
+[orch 21:11:30] T3: S4 exit=0 completed=True handoff=- verify=pass ctx_max=50%
+[orch 21:11:30] T3: DONE, merged into orch/integration
+[orch 21:11:30] summary: done=T1,T2,T3
+```
+
+</details>
+
+After the run, `orch/integration` held the merged work of all three tasks and its 28 tests passed.
+
+Notes on this demo:
+
+- To make a handoff happen on tiny tasks, the run uses a deliberately small window (`--ctx-window 40000`, handoff
+  requested at 45%, hard limit at 60%). Real projects should set the model's real window size.
+- The Claude Code CLI (2.1.281) was configured with an Anthropic-compatible gateway, and the model behind it was
+  not an Anthropic model. The run demonstrates the harness and its Claude Code integration, not the behaviour of any
+  particular model.
+
 ## Idea
 
 - **Memoryless orchestrator.** The `orch run` loop keeps no history in its own context: all state
@@ -559,7 +611,9 @@ group on timeout or Ctrl-C). Only run them on repositories and machines where th
 - Live run on Copilot CLI 1.0.129 (gpt-5.6-luna): six tasks including a dependency chain. On task T5 with an 8%
   threshold and `hard_margin` 1: S8 (hard limit, handoff H1) → S9 (code and tests, handoff H2) → S10 (verify, complete)
   → merge.
-- Claude Code: the adapter is written from the documentation but **has not been tested live** (no login on this machine).
+- Claude Code 2.1.281, live: a single-task smoke run and a three-task run with two parallel tasks, one dependent task and
+  a hard-limit handoff (see "See it work"). The CLI ran against an Anthropic-compatible gateway whose model was not
+  an Anthropic model, so the Claude Code integration is verified, while behaviour with Anthropic's own models is not.
 - CodeMie Claude: a complete live task was run through the wrapper (`hello.py` plus tests): hooks recorded 6%
   context use, the Claude session ID was captured, verification passed, and the task branch merged into
   `orch/integration`.
