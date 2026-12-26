@@ -1,4 +1,8 @@
-# orch — agent orchestrator with a task graph and context-driven handover
+# cairn-harness — an agent harness with graph-based handoff
+
+A cairn is a stack of stones that travellers leave on a trail so the next person does not lose the way. This
+project does the same for coding agents: every session leaves markers in a task graph, so the next session,
+with a fresh context window, continues the work instead of starting over. The command-line tool is `orch`.
 
 Prototype. Python 3.10+ (stdlib only), SQLite, git worktrees. Workers: Copilot CLI (`copilot -p`),
 Claude Code (`claude -p`), the CodeMie Claude wrapper (`codemie-claude`), or any command.
@@ -106,7 +110,8 @@ codemie-claude health   # for the CodeMie-routed Claude worker
 Make the orchestrator available:
 
 ```bash
-cd /path/to/agent_orchestartor
+git clone https://github.com/olegmarchan/cairn-harness.git
+cd cairn-harness
 export PATH="$PWD/bin:$PATH"
 orch --help
 ```
@@ -118,7 +123,7 @@ For zsh (the default shell on macOS):
 
 ```bash
 mkdir -p ~/.local/bin
-ln -sf "/absolute/path/to/agent_orchestartor/bin/orch" ~/.local/bin/orch
+ln -sf "/absolute/path/to/cairn-harness/bin/orch" ~/.local/bin/orch
 
 grep -qxF 'export PATH="$HOME/.local/bin:$PATH"' ~/.zshrc ||
   echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
@@ -131,7 +136,7 @@ For bash:
 
 ```bash
 mkdir -p ~/.local/bin
-ln -sf "/absolute/path/to/agent_orchestartor/bin/orch" ~/.local/bin/orch
+ln -sf "/absolute/path/to/cairn-harness/bin/orch" ~/.local/bin/orch
 
 profile=~/.bashrc
 [[ "$(uname -s)" == "Darwin" ]] && profile=~/.bash_profile
@@ -526,7 +531,7 @@ group on timeout or Ctrl-C). Only run them on repositories and machines where th
 ## What has been verified
 
 - `python3 -m unittest discover -s tests` (24 tests, including graph export and the visualization page's data and
-  embedding). The HTML views were checked by hand in headless Chrome against a real run (`pet-draft`) and a synthetic
+  embedding). The HTML views were checked by hand in headless Chrome against a real multi-task run and a synthetic
   graph with handoffs, a stuck task, a running session and multi-day idle gaps. A fake agent covers: dependent tasks, threshold handoff,
   automatic handoff after a crash, an agent lying about completion → `stuck`, splitting via subtask, parallelism 3,
   cleanup of verify artifacts, stale facts, TTL and reap, crash-loop protection, no rollback of an earlier merge
@@ -550,3 +555,9 @@ group on timeout or Ctrl-C). Only run them on repositories and machines where th
 - Junk the agent commits itself (`__pycache__` when there is no `.gitignore`) ends up in the branch.
 - Next steps: task weights or priorities, search across other workers' traces (`agent.log`), an MCP wrapper
   around `orch`, a "thin planner" mode that fills the graph with tasks from a spec.
+
+## License
+
+Copyright (C) 2026 Oleh Marchan. Licensed under the [GNU Affero General Public License v3.0](LICENSE)
+(AGPL-3.0-only). If you run a modified version as a network service, the AGPL requires you to offer its source
+to the users of that service.
