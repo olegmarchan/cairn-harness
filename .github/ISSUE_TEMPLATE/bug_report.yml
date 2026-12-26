@@ -1,0 +1,46 @@
+name: Bug report
+description: Something does not work as documented
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What did you run, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: The `orch` commands, task definitions (title, `--verify`, `--deps`) and settings involved. A minimal example is ideal.
+    validations:
+      required: true
+  - type: dropdown
+    id: agent
+    attributes:
+      label: Worker agent
+      options:
+        - copilot
+        - claude
+        - codemie-claude
+        - cmd (custom command)
+        - not agent related
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: The cairn-harness version or commit, the Python version, your OS and the agent CLI version.
+      placeholder: "cairn-harness 0.1.0, Python 3.12, macOS 15, claude 2.1"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant output
+      description: |
+        `orch run` output, `orch show <id>` or the relevant lines of `.orch/sessions/<id>/agent.log`.
+        Agent logs can contain secrets from your repository or environment. Please review and redact them before pasting.
+      render: shell

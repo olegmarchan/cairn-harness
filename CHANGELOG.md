@@ -1,0 +1,33 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
+[Semantic Versioning](https://semver.org/) once it leaves the prototype stage.
+
+## [0.1.0] - 2026-12-26
+
+First public release (prototype).
+
+### Added
+
+- Task graph in SQLite (`.orch/graph.db`) with dependencies, sessions, handoffs, decisions, failed attempts,
+  facts and commits, and an `orch` CLI to build and inspect it.
+- One worker session per task in its own git worktree and branch, started with a briefing queried from the graph.
+- Context-driven handover: agent hooks measure window fill, ask the agent to hand off at a soft threshold,
+  deny everything except `git` and `orch` at a hard limit, and refuse to let a session end without
+  `orch complete` or `orch handoff`. Automatic handoff after a worker crash.
+- Verify-gated completion: a task is `done` only after its `verify` command passes in the task worktree and again
+  on `orch/integration` after the merge, with rollback on failure.
+- TTL leases with heartbeat, crash recovery (`orch reap`), parallel workers (`-j`), task splitting (`orch subtask`)
+  and a per-task session limit (`stuck`).
+- Worker adapters for Copilot CLI, Claude Code and the CodeMie Claude wrapper, plus any command (`--agent cmd`).
+- Planner guidance installed by `orch init` for Copilot and Claude Code.
+- `orch graph` (Mermaid and Graphviz DOT) and `orch viz`: an interactive, self-contained HTML view with a task
+  DAG, a per-task graph and a session timeline, and a live mode (`orch viz --serve`).
+- Installable package: `pipx install git+https://github.com/olegmarchan/cairn-harness.git`.
+
+### Known limitations
+
+- Window fill is measured from the last model call; the hard limit is a guardrail, not a sandbox.
+- A subtask branches from `orch/integration` and does not see its parent's unmerged work.
+- `orch/integration` must be merged into the main branch manually.
