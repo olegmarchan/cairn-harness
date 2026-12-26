@@ -142,8 +142,8 @@ def cmd_handoff(a):
     if a.message:
         parts.append(a.message)
     if a.file:
-        parts.append(Path(a.file).read_text())
-    if not parts:
+        parts.append(sys.stdin.read() if a.file == "-" else Path(a.file).read_text())
+    if not "".join(parts).strip():
         sys.exit("empty handoff: give --state/--next/--verify/-m/--file")
     body = "\n".join(parts)
     hid = st.add_handoff(tid, sid, body, data={"head": _head_or_none()})
@@ -332,7 +332,7 @@ def main(argv=None):
     s.add_argument("--next")
     s.add_argument("--verify")
     s.add_argument("-m", "--message")
-    s.add_argument("--file")
+    s.add_argument("--file", help="read the handoff from a file, or from stdin with `-`")
     s.add_argument("--task")
     s.set_defaults(fn=cmd_handoff)
 

@@ -12,6 +12,8 @@ import os
 import re
 from pathlib import Path
 
+HANDOFF_HOWTO = "`orch handoff --file - <<'EOF'` (template in your briefing)"
+
 
 def _tail_lines(path, max_bytes=2_000_000):
     p = Path(path)
@@ -89,39 +91,82 @@ _TOKEN = re.compile(r"""
 """, re.VERBOSE | re.DOTALL)
 
 
+_EXPANSION = re.compile(r"\\.|(`|\$[A-Za-z0-9_({@*#?!$-])", re.DOTALL)
+_TEXT_COMMANDS = {"note", "handoff", "complete", "subtask"}
+
+
+def _expands(text):
+    return any(m.group(1) for m in _EXPANSION.finditer(text))
+
+
 def _strip_heredocs(cmd):
-    """Drop heredoc bodies: they are data, not commands (and may hold unbalanced quotes)."""
+    """Drop heredoc bodies: they are data, not commands (and may hold unbalanced quotes).
+    A body the shell would expand (unquoted delimiter) leaves a `$HEREDOC` argument behind."""
     lines, out, i = cmd.split("\n"), [], 0
     while i < len(lines):
-        out.append(lines[i])
-        delimiters = [m.group(2) for m in _HEREDOC.finditer(lines[i])]
+        line, marks = lines[i], []
         i += 1
-        for d in delimiters:
-            end = next((j for j in range(i, len(lines)) if lines[j].lstrip("\t") == d), None)
-            if end is not None:
-                i = end + 1
+        for m in _HEREDOC.finditer(line):
+            quote, delimiter = m.groups()
+            end = next((j for j in range(i, len(lines)) if lines[j].lstrip("\t") == delimiter), None)
+            if end is None:
+                continue
+            if not quote and _expands("\n".join(lines[i:end])):
+                marks.append(m.end())
+            i = end + 1
+        for pos in reversed(marks):
+            line = line[:pos] + " $HEREDOC" + line[pos:]
+        out.append(line)
     return "\n".join(out)
+
+
+def _commands(cmd):
+    """-> [(words, shell_expands_something)] per simple command, or None if unparseable."""
+    text = _strip_heredocs(cmd or "")
+    pos, word, words, expands, commands = 0, None, [], False, []
+    while pos <= len(text):
+        m = _TOKEN.match(text, pos) if pos < len(text) else None
+        if m is None and pos < len(text):
+            return None  # unterminated quote or trailing backslash
+        kind = m.lastgroup if m else "separator"
+        pos = m.end() if m else pos + 1
+        if kind in ("plain", "single", "double", "escaped"):
+            piece = m.group(kind)
+            expands = expands or (kind in ("plain", "double") and _expands(piece))
+            word = (word or "") + (piece[1:] if kind == "escaped" else piece)
+        elif kind != "continuation":
+            if m and m.group(kind) == "(" and word and word.endswith("$"):
+                expands = True
+            if word is not None:
+                words.append(word)
+                word = None
+            if kind == "separator" and words:
+                commands.append((words, expands))
+                words, expands = [], False
+    return commands
+
+
+def _is_orch(word):
+    return word == "orch" or word.endswith("/orch")
 
 
 def only_orch_or_git(cmd):
     """True if every command in a shell line is `orch`/`git` (or `cd`). A drift guardrail, not a sandbox."""
-    text = _strip_heredocs(cmd or "")
-    pos, word, commands, first = 0, None, [], True
-    while pos <= len(text):
-        m = _TOKEN.match(text, pos) if pos < len(text) else None
-        if m is None and pos < len(text):
-            return False  # unterminated quote or trailing backslash
-        kind = m.lastgroup if m else "separator"
-        pos = m.end() if m else pos + 1
-        if kind in ("plain", "single", "double", "escaped"):
-            word = (word or "") + (m.group(kind)[1:] if kind == "escaped" else m.group(kind))
-        elif kind != "continuation":
-            if word is not None and first:
-                commands.append(word)
-                first = False
-            word = None
-            first = first or kind == "separator"
-    return bool(commands) and all(c in ("orch", "git", "cd") or c.endswith("/orch") for c in commands)
+    commands = _commands(cmd)
+    return bool(commands) and all(w[0] in ("git", "cd") or _is_orch(w[0]) for w, _ in commands)
+
+
+def rewritten_orch_text(cmd):
+    """True if the shell would expand `$`/backticks inside text being recorded with orch."""
+    return any(expands and _is_orch(words[0]) and _TEXT_COMMANDS.intersection(words[1:4])
+               for words, expands in _commands(cmd) or [])
+
+
+def _deny(agent, reason):
+    if agent == "copilot":
+        return {"permissionDecision": "deny", "permissionDecisionReason": reason}
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                   "permissionDecisionReason": reason}}
 
 
 def handle(event, payload, store, project, env=os.environ):
@@ -159,7 +204,7 @@ def handle(event, payload, store, project, env=os.environ):
             upd["handoff_requested"] = True
             msg = (f"[orch] Context window is {pct}% full (handover threshold {threshold}%). "
                    "Do not start new work. Finish the current small step, `git commit`, record any decisions / "
-                   "failed attempts with `orch note`, then write `orch handoff --state ... --next ... --verify ...` "
+                   f"failed attempts with `orch note`, then write the handoff with {HANDOFF_HOWTO} "
                    "and end your turn. A fresh session will continue from your handoff.")
         store.update_node(sid, data=upd)
         if not msg:
@@ -169,9 +214,6 @@ def handle(event, payload, store, project, env=os.environ):
         return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": msg}}
 
     if event == "pre":
-        hard = threshold + int(env.get("ORCH_CTX_HARD_MARGIN") or s.ctx_hard_margin)
-        if pct < hard or finished:
-            return None
         ti = payload.get("tool_input") or payload.get("toolArgs") or {}
         if isinstance(ti, str):
             try:
@@ -179,14 +221,15 @@ def handle(event, payload, store, project, env=os.environ):
             except ValueError:
                 ti = {"command": ti}
         cmd = ti.get("command", "") if isinstance(ti, dict) else ""
-        if only_orch_or_git(cmd):
+        if rewritten_orch_text(cmd):
+            return _deny(agent, "[orch] Not run: the shell would expand `$` or backticks in this text and record "
+                                "something else. Use single quotes, or for a handoff "
+                                f"{HANDOFF_HOWTO}.")
+        hard = threshold + int(env.get("ORCH_CTX_HARD_MARGIN") or s.ctx_hard_margin)
+        if pct < hard or finished or only_orch_or_git(cmd):
             return None
-        reason = (f"[orch] Context is {pct}% full (hard limit {hard}%). Only `git` and `orch` commands are allowed "
-                  "now: commit, then `orch handoff --state ... --next ... --verify ...`, then end your turn.")
-        if agent == "copilot":
-            return {"permissionDecision": "deny", "permissionDecisionReason": reason}
-        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                       "permissionDecisionReason": reason}}
+        return _deny(agent, f"[orch] Context is {pct}% full (hard limit {hard}%). Only `git` and `orch` commands are "
+                            f"allowed now: commit, then write the handoff with {HANDOFF_HOWTO}, then end your turn.")
 
     if event == "stop":
         store.update_node(sid, data=upd)
@@ -196,6 +239,6 @@ def handle(event, payload, store, project, env=os.environ):
                else "every session must leave the task in a resumable state")
         return {"decision": "block", "reason":
                 f"[orch] Before stopping ({why}): commit your work, then EITHER run "
-                "`orch complete \"summary\"` if the task is finished, OR "
-                "`orch handoff --state ... --next ... --verify ...` so the next session can continue."}
+                "`orch complete 'summary'` if the task is finished, OR write the handoff with "
+                f"{HANDOFF_HOWTO} so the next session can continue."}
     return None

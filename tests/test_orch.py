@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from orch import ctx, gitops, viz  # noqa: E402
+from orch import brief, ctx, gitops, viz  # noqa: E402
 from orch.agents import CodemieClaude  # noqa: E402
 from orch.brief import build  # noqa: E402
 from orch.guidance import MARK_BEGIN  # noqa: E402
@@ -186,6 +186,29 @@ class HookTests(Base):
         self.st.add_handoff(self.tid, self.sid, "x")
         self.assertIsNone(self.h("pre", bash("pytest")))
 
+    def test_pre_denies_orch_text_the_shell_would_rewrite_at_any_context_size(self):
+        payload = {"tool_name": "Bash", "tool_input": {"command": 'orch handoff --next "use $(\'alarm\') here"'}}
+        self.h("post", {"ctx_pct": 1})
+        out = self.h("pre", payload)
+        self.assertEqual(out["permissionDecision"], "deny")
+        self.assertIn("<<'EOF'", out["permissionDecisionReason"])
+        claude = self.h("pre", payload, ORCH_AGENT="claude")["hookSpecificOutput"]
+        self.assertEqual(claude["permissionDecision"], "deny")
+
+    def test_nudge_points_to_the_stdin_handoff(self):
+        self.assertIn("orch handoff --file -", self.h("post", {"ctx_pct": 61})["additionalContext"])
+
+    def test_handoff_from_stdin_is_stored_verbatim(self):
+        body = "**State:** uses $('alarm'), costs $16, runs `build`"
+        env = dict(os.environ, ORCH_REPO=str(self.repo), ORCH_TASK=self.tid, ORCH_SESSION=self.sid)
+        run = lambda text: subprocess.run([sys.executable, "-m", "orch", "handoff", "--file", "-"], cwd=ROOT,
+                                          env=env, input=text, capture_output=True, text=True)
+        r = run(body + "\n")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.st.handoffs(self.tid)[-1]["body"].strip(), body)
+        self.assertNotEqual(run("  \n").returncode, 0)
+        self.assertEqual(len(self.st.handoffs(self.tid)), 1)
+
     def test_stop_blocked_until_handoff_or_complete(self):
         self.assertEqual(self.h("stop", {})["decision"], "block")
         self.assertIsNone(self.h("stop", {"stop_hook_active": True}))
@@ -257,6 +280,40 @@ class CommandFilterTests(unittest.TestCase):
         )
 
 
+class ShellRewriteTests(unittest.TestCase):
+    def assert_rewritten(self, expected, *commands):
+        for cmd in commands:
+            with self.subTest(cmd=cmd):
+                self.assertIs(ctx.rewritten_orch_text(cmd), expected)
+
+    def test_detects_text_the_shell_would_change(self):
+        self.assert_rewritten(
+            True,
+            'orch handoff --next "use $(\'alarmLevel\') here"',
+            'orch note progress "costs $16 000"',
+            'orch note fact "see `build`"',
+            'orch handoff --state $(cat x)',
+            'orch complete "done in $HOME"',
+            'orch subtask "t" --verify "test $(wc -l f)"',
+            '/x/.orch/bin/orch --repo /x note decision "y" --why "${z}"',
+            'orch note progress "ok" && \\\norch handoff --next "$(x)"',
+            "orch handoff --file - <<EOF\nuse $('a')\nEOF",
+        )
+
+    def test_leaves_safe_commands_alone(self):
+        self.assert_rewritten(
+            False,
+            "orch handoff --next 'use $(\"alarmLevel\") and `x`'",
+            'orch note progress "costs \\$16 000"',
+            'orch note progress "100% $ done, regex a$"',
+            "orch handoff --file - <<'EOF'\nuse $('a') `b` $5\nEOF",
+            "orch handoff --file - <<EOF\nplain text\nEOF",
+            "git commit -m \"$(cat <<'EOF'\nmsg\nEOF\n)\"",
+            'orch show T1 && echo $HOME',
+            "orch note 'unterminated",
+        )
+
+
 class AdapterTests(unittest.TestCase):
     def test_codemie_claude_command_keeps_claude_flags_and_wrapper_routing(self):
         a = CodemieClaude(Path("/tmp/orch"), model="claude-sonnet", profile="team", provider="litellm")
@@ -293,6 +350,22 @@ class BriefTests(Base):
         self.assertIn("THE-REAL-REASON", text)
         self.assertIn("truncated", text)
         self.assertNotIn("FIRST-LINE", text)
+
+
+    def test_dependent_task_gets_files_and_facts_of_its_dependencies(self):
+        a = self.st.add_task("base")
+        b = self.st.add_task("next", deps=[a])
+        self.st.add_commit(a, None, "a" * 40, "impl", ["src/api.py", "src/util.py"])
+        self.st.add_commit(a, None, "b" * 40, "fix", ["src/api.py"])
+        self.st.add_note("fact", a, None, "api() returns bytes", data={"files": ["src/api.py"]})
+        text = build(self.st, self.p, b)
+        self.assertIn("changed: src/api.py, src/util.py", text)
+        self.assertIn("api() returns bytes", text)
+
+    def test_protocol_asks_for_line_pointers_and_a_quoted_heredoc(self):
+        for needle in ("orch handoff --file - <<'EOF'", "**Read:**", "path:lines", "**Skip:**",
+                       "**Changed behaviour:**", "single quotes"):
+            self.assertIn(needle, brief.PROTOCOL)
 
 
 class EndToEnd(Base):

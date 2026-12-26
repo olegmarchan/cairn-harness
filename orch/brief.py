@@ -10,6 +10,7 @@ from . import gitops
 from .project import INTEGRATION_BRANCH
 
 MAX_LIST = 12
+MAX_DEP_FACTS = 5
 MAX_BODY = 6000
 
 
@@ -75,6 +76,15 @@ def build(store, project, tid, session_id=None):
             last = store.handoffs(dep["id"])
             summary = (dep["data"].get("summary") or (last[-1]["body"].splitlines()[0] if last else "")).strip()
             w(f"- {dep['id']} [{dep['status']}] {dep['title']}" + (f" — {summary}" if summary else ""))
+            files = sorted({f for c in store.commits(dep["id"]) for f in c["data"]["files"]})
+            if files:
+                more = len(files) - MAX_LIST
+                w("  - changed: " + ", ".join(files[:MAX_LIST]) + (f" (+{more} more)" if more > 0 else ""))
+            facts, _ = _tail(store.notes(dep["id"], "fact"), MAX_DEP_FACTS)
+            stale = stale_facts(store, dep["id"], wt if has_wt else None)
+            for f in facts:
+                flag = " **[STALE — re-check]**" if stale.get(f["id"]) else ""
+                w(f"  - fact {f['id']}: {_cut(f['title'], 600)}{flag}")
 
     warn = []
     sessions = store.sessions(tid)
@@ -158,15 +168,28 @@ and already knows your task and session (env ORCH_TASK / ORCH_SESSION).
 
 1. First run the verify command (if any) to see the real current state; trust code over notes.
 2. Work in small steps. After each meaningful step: `git commit`, then record what matters:
-   - `orch note progress "what was done"`
-   - `orch note decision "chose X" --why "reason"`
-   - `orch note attempt "tried Y" --why "failed because Z"`   (so nobody repeats it)
-   - `orch note fact "API foo() returns bar" --files src/foo.py`   (facts are re-checked when files change)
-3. If the task is too large: `orch subtask "title" --verify "cmd" --accept "criteria"` and hand off.
-4. When you believe the task is complete: commit, then `orch complete "one-line summary"` and stop.
+   - `orch note progress 'what was done'`
+   - `orch note decision 'chose X' --why 'reason'`
+   - `orch note attempt 'tried Y' --why 'failed because Z'`   (so nobody repeats it)
+   - `orch note fact 'foo() at src/foo.py:40-62 returns bar' --files src/foo.py`   (re-checked when files change)
+   Quote orch text with single quotes: in double quotes the shell expands `$` and backticks, so `orch`
+   rejects such commands.
+3. If the task is too large: `orch subtask 'title' --verify 'cmd' --accept 'criteria'` and hand off.
+4. When you believe the task is complete: commit, then `orch complete 'one-line summary'` and stop.
    The orchestrator runs the verify command; only that marks the task done.
-5. If you are told the context is getting full, or you cannot finish: commit, then write a handoff and stop:
-   `orch handoff --state "where things are" --next "exact next steps" --verify "how to check"`
+5. If you are told the context is getting full, or you cannot finish: commit, then write a handoff and stop.
+   The next session has the same context budget, so spare it from re-reading. Pass the text on stdin with a
+   quoted heredoc, so the shell cannot alter it:
+```
+orch handoff --file - <<'EOF'
+**State:** what is done and committed, what is not
+**Next steps:** exact actions, in order
+**Read:** path:lines the next session needs, and only those
+**Skip:** files or areas not worth reading again
+**Changed behaviour:** existing behaviour you altered, where regressions could hide (or "none")
+**How to check:** command
+EOF
+```
    Being stopped by the context guard is not a failed attempt; do not record it with `orch note attempt`.
 Do not work on other tasks. Do not edit files under .orch/.
 """

@@ -333,18 +333,26 @@ reached, only `git` and `orch` commands are allowed. The worker should therefore
 Workers are instructed to use:
 
 ```bash
-orch note progress "Added the parser and baseline tests"
-orch note decision "Read YAML through safe_load" --why "Avoid arbitrary object construction"
-orch note attempt "Tried parser X" --why "Did not support duplicate-key detection"
-orch note fact "parse_config raises ConfigError for malformed YAML" --files "src/config.py"
+orch note progress 'Added the parser and baseline tests'
+orch note decision 'Read YAML through safe_load' --why 'Avoid arbitrary object construction'
+orch note attempt 'Tried parser X' --why 'Did not support duplicate-key detection'
+orch note fact 'parse_config (src/config.py:40-58) raises ConfigError for malformed YAML' --files src/config.py
 
-orch handoff \
-  --state "Parser and happy-path tests are committed in abc1234; invalid-input case is unfinished." \
-  --next "Add the two malformed-YAML tests, fix error wrapping, then run the verify command." \
-  --verify "pytest -q tests/test_config.py"
+orch handoff --file - <<'EOF'
+**State:** Parser and happy-path tests are committed in abc1234; invalid-input case is unfinished.
+**Next steps:** Add the two malformed-YAML tests, fix error wrapping, then run the verify command.
+**Read:** src/config.py:40-58, tests/test_config.py:1-30
+**Skip:** src/cli.py (unchanged)
+**Changed behaviour:** none
+**How to check:** pytest -q tests/test_config.py
+EOF
 
-orch complete "Configuration parser implemented and verified"
+orch complete 'Configuration parser implemented and verified'
 ```
+
+The text must reach `orch` unchanged: PreToolUse rejects `orch note|handoff|complete|subtask` commands whose
+text the shell would expand (`$` or backticks in double quotes, or an unquoted heredoc), at any context size.
+A task with dependencies also receives their changed files and facts in its briefing.
 
 Use `attempt` for approaches that should not be repeated. Do not use it merely because a context
 limit forced handoff.
