@@ -4,7 +4,7 @@ A cairn is a stack of stones that travellers leave on a trail so the next person
 project does the same for coding agents: every session leaves markers in a task graph, so the next session,
 with a fresh context window, continues the work instead of starting over. The command-line tool is `orch`.
 
-Prototype. Python 3.10+ (stdlib only), SQLite, git worktrees. Workers: Copilot CLI (`copilot -p`),
+Prototype. Python 3.9+ (stdlib only), SQLite, git worktrees. Workers: Copilot CLI (`copilot -p`),
 Claude Code (`claude -p`), the CodeMie Claude wrapper (`codemie-claude`), or any command.
 
 ## Idea
@@ -86,7 +86,7 @@ directory to `PATH`.
 
 You need:
 
-- Python 3.10 or newer and git;
+- Python 3.9 or newer (the test suite runs on 3.9, 3.10, 3.12 and 3.13) and git;
 - a git repository with at least one commit;
 - Copilot CLI (`copilot`), Claude Code (`claude`), or the CodeMie Claude wrapper
   (`codemie-claude`) installed and authenticated;
@@ -107,7 +107,19 @@ claude --version        # for the Claude worker
 codemie-claude health   # for the CodeMie-routed Claude worker
 ```
 
-Make the orchestrator available:
+Install the `orch` command (recommended; there are no dependencies):
+
+```bash
+pipx install git+https://github.com/olegmarchan/cairn-harness.git
+# or, with uv:
+uv tool install git+https://github.com/olegmarchan/cairn-harness.git
+
+orch --help
+```
+
+To upgrade, repeat the command with `--force`.
+
+Or run it from a checkout, which is handy for development:
 
 ```bash
 git clone https://github.com/olegmarchan/cairn-harness.git
@@ -116,8 +128,8 @@ export PATH="$PWD/bin:$PATH"
 orch --help
 ```
 
-For persistent availability from any directory, create a symlink in `~/.local/bin` and add that
-directory to the appropriate shell profile.
+If you run from a checkout and want `orch` available from any directory, create a symlink in `~/.local/bin`
+and add that directory to the appropriate shell profile.
 
 For zsh (the default shell on macOS):
 
@@ -148,8 +160,8 @@ orch --help
 ```
 
 The symlink remains valid when the repository code changes, so updates do not need to be
-reinstalled. This is a prototype rather than a packaged Python installation. If the orchestrator
-is not on `PATH`, the worker cannot call `orch` for notes, handoff, and completion.
+reinstalled. However you install it, `orch` must be on `PATH`: if it is not, a worker cannot call `orch` for
+notes, handoff, and completion.
 
 ### 1. Prepare the target repository
 

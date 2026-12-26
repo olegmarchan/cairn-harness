@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cairn-harness"
+dynamic = ["version"]
+description = "Agent harness with graph-based handoff: coding agents continue across context windows, and only a passing verify marks a task done."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "AGPL-3.0-only" }
+authors = [{ name = "Oleh Marchan", email = "oleg.marchan@gmail.com" }]
+keywords = ["ai-agents", "coding-agents", "orchestration", "claude-code", "github-copilot", "git-worktrees", "handoff"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: GNU Affero General Public License v3",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/olegmarchan/cairn-harness"
+Issues = "https://github.com/olegmarchan/cairn-harness/issues"
+Changelog = "https://github.com/olegmarchan/cairn-harness/blob/main/CHANGELOG.md"
+
+[project.scripts]
+orch = "orch.cli:main"
+
+[tool.setuptools]
+packages = ["orch"]
+
+[tool.setuptools.package-data]
+orch = ["viz.html"]
+
+[tool.setuptools.dynamic]
+version = { attr = "orch.__version__" }

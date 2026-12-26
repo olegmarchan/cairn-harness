@@ -17,8 +17,9 @@ spend time on it.
 
 ## Development setup
 
-- Python 3.10 or newer and git. There is nothing to install: the project uses only the standard library.
-- Run the tool from the checkout: `export PATH="$PWD/bin:$PATH"` and then `orch --help`.
+- Python 3.9 or newer and git. There are no dependencies: the project uses only the standard library.
+- Run the tool from the checkout: `export PATH="$PWD/bin:$PATH"` and then `orch --help`, or install it in
+  editable mode with `pip install -e .` (needs pip 21.3 or newer).
 
 ```bash
 python3 -m unittest discover -s tests
