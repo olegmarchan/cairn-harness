@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -10,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from orch import ctx, gitops  # noqa: E402
+from orch import ctx, gitops, viz  # noqa: E402
 from orch.agents import CodemieClaude  # noqa: E402
 from orch.brief import build  # noqa: E402
 from orch.guidance import MARK_BEGIN  # noqa: E402
@@ -291,6 +292,83 @@ class EndToEnd(Base):
         self.assertNotIn("build-artifact.tmp", gitops.git(base, "ls-files"))
         self.assertNotIn(".orch", gitops.git(base, "ls-files"))
         self.assertNotIn(".github/hooks", gitops.git(base, "ls-files"))
+
+
+class VizTests(Base):
+    def setUp(self):
+        super().setUp()
+        st = self.st
+        self.a = st.add_task("Parser <b>bold</b> \"quoted\"", verify="true", files=["src/a.py"])
+        self.b = st.add_task("CLI", deps=[self.a])
+        s = st.start_session(self.a, "fake", "o")
+        st.update_node(s, status="handed_off", data={"started": 1000.0, "duration_s": 60, "ctx_max": 70})
+        st.add_handoff(self.a, s, "state")
+        st.add_note("fact", self.a, s, "uses yaml", data={"files": ["src/a.py"]})
+        st.add_commit(self.a, s, "c" * 40, "Add parser", ["src/a.py"])
+        self.snap = viz.snapshot(st, self.p)
+
+    def test_snapshot_has_graph_ready_and_settings(self):
+        self.assertEqual(self.snap["ready"], [self.a])
+        self.assertEqual(self.snap["settings"]["ctx_threshold"], 60)
+        kinds = {n["kind"] for n in self.snap["nodes"]}
+        self.assertTrue({"task", "session", "handoff", "fact", "commit", "file"} <= kinds)
+        json.dumps(self.snap)
+
+    def test_neighbourhood_selection(self):
+        nodes, edges = viz.select(self.snap, task=self.a)
+        ids = {n["id"] for n in nodes}
+        self.assertIn(self.b, ids)  # a dependent is a direct neighbour
+        self.assertTrue(any(i.startswith("C:") for i in ids) and "file:src/a.py" in ids)
+        self.assertTrue(all(e["src"] in ids and e["dst"] in ids for e in edges))
+        nodes, _ = viz.select(self.snap, kinds=["task", "session"], task=self.b)
+        self.assertEqual({n["kind"] for n in nodes}, {"task"})
+        self.assertEqual({n["id"] for n in nodes}, {self.a, self.b})
+        with self.assertRaises(KeyError):
+            viz.select(self.snap, task="S1")
+
+    def test_mermaid_is_well_formed(self):
+        text = viz.to_mermaid(self.snap, task=self.a)
+        self.assertTrue(text.startswith("graph LR"))
+        self.assertIn(f"{self.b} -->|depends_on| {self.a}", text)
+        self.assertIn("classDef s_open", text)
+        self.assertIn(f"class {self.a} focus", text)
+        for line in text.splitlines():  # ids must not contain characters Mermaid rejects
+            if "-->" in line:
+                src, dst = line.split("-->")[0].split()[0], line.split("|")[-1].strip()
+                self.assertRegex(src + dst, r"^\w+$")
+        self.assertNotIn('"quoted"', text)  # quotes in titles are neutralised
+        self.assertNotIn("<b>", text)
+        self.assertNotIn("file:", text)
+
+    def test_dot_escapes_and_covers_all_nodes(self):
+        text = viz.to_dot(self.snap, kinds=list(viz.ALL_KINDS))
+        self.assertTrue(text.startswith("digraph orch {") and text.rstrip().endswith("}"))
+        self.assertIn('\\"quoted\\"', text)
+        edge_lines = [l for l in text.splitlines() if re.match(r"^\s+\w+ -> \w+ \[", l)]
+        self.assertEqual(len(edge_lines), len(self.snap["edges"]))
+
+    def test_html_embeds_data_safely(self):
+        self.st.add_task("</script><script>alert(1)</script>")
+        html = viz.render_html(viz.snapshot(self.st, self.p))
+        self.assertNotIn("</script><script>alert", html)
+        self.assertIn("\\u003c/script", html)
+        self.assertEqual(html.count("</script>"), 1)
+        live = viz.render_html(None, live=True)
+        self.assertIn('"live": true', live)
+
+    def test_cli_graph_and_viz(self):
+        env = dict(os.environ, ORCH_REPO=str(self.repo))
+        run = lambda *a: subprocess.run([sys.executable, "-m", "orch", *a], cwd=ROOT, env=env,
+                                        capture_output=True, text=True)
+        r = run("graph", "--task", self.a, "--format", "dot")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("digraph orch", r.stdout)
+        self.assertNotEqual(run("graph", "--kinds", "nope").returncode, 0)
+        self.assertNotEqual(run("graph", "--task", "T99").returncode, 0)
+        out = Path(self.tmp.name) / "v.html"
+        r = run("viz", "-o", str(out))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("orch graph", out.read_text())
 
 
 if __name__ == "__main__":

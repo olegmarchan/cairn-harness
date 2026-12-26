@@ -5,9 +5,10 @@ import argparse
 import json
 import os
 import sys
+import webbrowser
 from pathlib import Path
 
-from . import brief, ctx, gitops
+from . import brief, ctx, gitops, viz
 from .project import INTEGRATION_BRANCH, Project
 from .store import Store
 
@@ -243,22 +244,32 @@ def cmd_hook(a):
 
 def cmd_graph(a):
     p, st = _open(a)
-    kinds = set(_csv(a.kinds)) if a.kinds else {"task", "session", "handoff", "decision", "attempt"}
-    nodes = [dict(r) for r in st.db.execute("SELECT id, kind, title, status FROM nodes")]
-    nodes = [n for n in nodes if n["kind"] in kinds]
-    ids = {n["id"] for n in nodes}
-    edges = [dict(r) for r in st.db.execute("SELECT src, dst, kind FROM edges")
-             if r["src"] in ids and r["dst"] in ids]
-    shape = {"task": ('["', '"]'), "session": ('("', '")'), "handoff": ('>"', '"]'),
-             "decision": ('{{"', '"}}'), "attempt": ('[/"', '/]')}
-    safe = lambda s: s.replace(":", "_").replace("-", "_")
-    print("graph LR")
-    for n in nodes:
-        l, r = shape.get(n["kind"], ('["', '"]'))
-        label = f"{n['id']} {n['status']}<br/>{n['title'][:40]}".replace('"', "'")
-        print(f"  {safe(n['id'])}{l}{label}{r}")
-    for e in edges:
-        print(f"  {safe(e['src'])} -->|{e['kind']}| {safe(e['dst'])}")
+    kinds = _csv(a.kinds)
+    bad = [k for k in kinds if k not in viz.ALL_KINDS]
+    if bad:
+        sys.exit(f"unknown node kind(s): {', '.join(bad)}; choose from {', '.join(viz.ALL_KINDS)}")
+    try:
+        text = (viz.to_dot if a.format == "dot" else viz.to_mermaid)(viz.snapshot(st, p), kinds or None, a.task)
+    except KeyError as e:
+        sys.exit(f"error: {e.args[0]}")
+    if a.output:
+        Path(a.output).write_text(text + "\n")
+        print(a.output)
+    else:
+        print(text)
+
+
+def cmd_viz(a):
+    p, st = _open(a)
+    if a.serve:
+        st.close()
+        viz.serve(p, port=a.port, open_browser=a.open)
+        return
+    out = Path(a.output) if a.output else p.state / "viz.html"
+    out.write_text(viz.render_html(viz.snapshot(st, p)))
+    print(out.resolve())
+    if a.open:
+        webbrowser.open(out.resolve().as_uri())
 
 
 def _head_or_none():
@@ -362,9 +373,20 @@ def main(argv=None):
     s.add_argument("event", choices=["pre", "post", "stop", "start"])
     s.set_defaults(fn=cmd_hook)
 
-    s = sub.add_parser("graph", help="export the graph as Mermaid")
-    s.add_argument("--kinds", help="comma-separated node kinds (default: task,session,handoff,decision,attempt)")
+    s = sub.add_parser("graph", help="export the graph as Mermaid or Graphviz DOT")
+    s.add_argument("--kinds", help="comma-separated node kinds "
+                                   "(default: task,session,handoff,decision,attempt; all kinds with --task)")
+    s.add_argument("--task", help="only this task and its direct neighbours")
+    s.add_argument("--format", choices=["mermaid", "dot"], default="mermaid")
+    s.add_argument("-o", "--output", help="write to a file instead of stdout")
     s.set_defaults(fn=cmd_graph)
+
+    s = sub.add_parser("viz", help="interactive HTML view: task DAG, task graph, session timeline")
+    s.add_argument("-o", "--output", help="HTML file to write (default: .orch/viz.html)")
+    s.add_argument("--open", action="store_true", help="open the result in a browser")
+    s.add_argument("--serve", action="store_true", help="serve a live view that follows a running `orch run`")
+    s.add_argument("--port", type=int, default=8765, help="port for --serve (0 = pick a free one)")
+    s.set_defaults(fn=cmd_viz)
 
     a = ap.parse_args(argv)
     a.fn(a)

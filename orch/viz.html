@@ -1,0 +1,731 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>orch graph</title>
+<style>
+:root {
+  --bg: #fafaf9; --panel: #ffffff; --ink: #1c1917; --muted: #78716c; --line: #d6d3d1; --accent: #2563eb;
+  --done: #059669;      --done-bg: #d1fae5;
+  --active: #2563eb;    --active-bg: #dbeafe;
+  --open: #6b7280;      --open-bg: #f3f4f6;
+  --bad: #dc2626;       --bad-bg: #fee2e2;
+  --warn: #d97706;      --warn-bg: #fef3c7;
+  --decision: #7c3aed;  --decision-bg: #ede9fe;
+  --attempt: #ea580c;   --attempt-bg: #ffedd5;
+  --fact: #0891b2;      --fact-bg: #cffafe;
+  --commit: #475569;    --commit-bg: #f1f5f9;
+  --file: #94a3b8;      --file-bg: #ffffff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #131211; --panel: #1c1a19; --ink: #f5f5f4; --muted: #a8a29e; --line: #44403c; --accent: #60a5fa;
+    --done: #34d399;      --done-bg: #064e3b;
+    --active: #60a5fa;    --active-bg: #1e3a8a;
+    --open: #9ca3af;      --open-bg: #292524;
+    --bad: #f87171;       --bad-bg: #7f1d1d;
+    --warn: #fbbf24;      --warn-bg: #78350f;
+    --decision: #a78bfa;  --decision-bg: #4c1d95;
+    --attempt: #fb923c;   --attempt-bg: #7c2d12;
+    --fact: #22d3ee;      --fact-bg: #164e63;
+    --commit: #94a3b8;    --commit-bg: #1e293b;
+    --file: #78716c;      --file-bg: #1c1a19;
+  }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--bg); color: var(--ink); display: flex; flex-direction: column;
+  font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 10px 16px;
+  border-bottom: 1px solid var(--line); background: var(--panel); }
+header h1 { font-size: 15px; margin: 0; font-weight: 600; }
+header h1 span { color: var(--muted); font-weight: 400; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { font-size: 12px; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--c, var(--line));
+  background: var(--b, transparent); color: var(--ink); white-space: nowrap; }
+nav { display: flex; gap: 4px; margin-left: auto; }
+button, select { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line);
+  border-radius: 6px; padding: 3px 10px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+#live { font-size: 12px; color: var(--muted); }
+#live.on::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--done); margin-right: 6px; }
+main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 360px; }
+#stage { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+#toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 8px 16px;
+  border-bottom: 1px solid var(--line); font-size: 13px; }
+#toolbar label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+#toolbar .sp { flex: 1; }
+svg#svg { flex: 1; min-height: 0; width: 100%; cursor: grab; touch-action: none; }
+svg#svg.dragging { cursor: grabbing; }
+#legend { padding: 6px 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px;
+  display: flex; flex-wrap: wrap; gap: 4px 14px; }
+#legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px;
+  background: var(--b); border: 1px solid var(--c); vertical-align: -1px; }
+aside { border-left: 1px solid var(--line); background: var(--panel); overflow: auto; padding: 14px 16px; min-height: 0; }
+aside h2 { font-size: 15px; margin: 0 0 2px; }
+aside h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 16px 0 6px; }
+aside p { margin: 4px 0; }
+aside pre { margin: 4px 0; padding: 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
+  white-space: pre-wrap; word-break: break-word; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+  max-height: 260px; overflow: auto; }
+aside code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
+aside .muted { color: var(--muted); }
+aside ul { margin: 4px 0; padding-left: 18px; }
+aside li { margin: 2px 0; }
+a.node { color: var(--accent); cursor: pointer; text-decoration: none; }
+a.node:hover { text-decoration: underline; }
+.empty { flex: 1; padding: 48px 32px; color: var(--muted); text-align: center; }
+.empty[hidden] { display: none; }
+
+/* svg tones: --c stroke, --b fill */
+.t-done { --c: var(--done); --b: var(--done-bg); }
+.t-active { --c: var(--active); --b: var(--active-bg); }
+.t-open { --c: var(--open); --b: var(--open-bg); }
+.t-bad { --c: var(--bad); --b: var(--bad-bg); }
+.t-warn { --c: var(--warn); --b: var(--warn-bg); }
+.t-decision { --c: var(--decision); --b: var(--decision-bg); }
+.t-attempt { --c: var(--attempt); --b: var(--attempt-bg); }
+.t-fact { --c: var(--fact); --b: var(--fact-bg); }
+.t-commit { --c: var(--commit); --b: var(--commit-bg); }
+.t-file { --c: var(--file); --b: var(--file-bg); }
+svg .shape { fill: var(--b); stroke: var(--c); stroke-width: 1.5; }
+svg .sel .shape { stroke-width: 3.5; }
+svg .node { cursor: pointer; }
+svg text { fill: var(--ink); font: 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; pointer-events: none; }
+svg text.id { font-weight: 600; }
+svg text.sub { fill: var(--muted); font-size: 11px; }
+svg text.tag { font-size: 10px; font-weight: 600; fill: var(--c); }
+svg .edge { fill: none; stroke: var(--line); stroke-width: 1.5; }
+svg .edge.hot { stroke: var(--accent); stroke-width: 2; }
+svg .edge.weak { stroke-width: 1; stroke-dasharray: 3 4; opacity: .8; }
+svg .edge.dep { stroke: var(--muted); stroke-width: 2; }
+svg .edge.hot.weak { opacity: 1; }
+svg .lane { fill: none; stroke: var(--line); stroke-width: 1; }
+svg .axis { stroke: var(--line); stroke-width: 1; }
+svg .grid { stroke: var(--line); stroke-width: 1; stroke-dasharray: 2 4; }
+svg .brk { stroke: var(--muted); stroke-width: 1.5; fill: none; }
+svg .ctxok { fill: var(--done); } svg .ctxwarn { fill: var(--warn); } svg .ctxbad { fill: var(--bad); }
+svg .mark { fill: var(--b); stroke: var(--c); stroke-width: 1.5; }
+
+@media (max-width: 900px) {
+  main { grid-template-columns: 1fr; grid-template-rows: minmax(320px, 1fr) auto; }
+  aside { border-left: 0; border-top: 1px solid var(--line); max-height: 45vh; }
+  nav { margin-left: 0; }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">orch <span></span></h1>
+  <div class="chips" id="chips"></div>
+  <nav id="tabs">
+    <button data-tab="tasks">Tasks</button>
+    <button data-tab="hood">Task graph</button>
+    <button data-tab="time">Timeline</button>
+  </nav>
+  <span id="live"></span>
+</header>
+<main>
+  <section id="stage">
+    <div id="toolbar"></div>
+    <div id="empty" class="empty" hidden></div>
+    <svg id="svg" role="img" aria-label="orch graph"></svg>
+    <div id="legend"></div>
+  </section>
+  <aside id="panel"></aside>
+</main>
+<script>
+"use strict";
+const BOOT = /*__ORCH_BOOT__*/ null;
+const NS = "http://www.w3.org/2000/svg";
+const ALL_KINDS = ["task", "session", "handoff", "decision", "attempt", "fact", "progress", "commit", "file"];
+
+// ---------------------------------------------------------------- state
+let D = null;                                  // indexed snapshot
+const S = { tab: "tasks", sel: null, focus: null, kinds: new Set(ALL_KINDS.filter(k => k !== "file")),
+            pos: {}, view: {} };
+let raw = null, rawKey = "";
+
+// ---------------------------------------------------------------- helpers
+function mk(ns, tag, attrs, kids) {
+  const e = ns ? document.createElementNS(NS, tag) : document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === false || v == null) continue;
+    if (k === "class") e.setAttribute("class", v);
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v);
+  }
+  for (const c of [].concat(kids || [])) if (c != null && c !== false) e.append(c);
+  return e;
+}
+const h = (tag, attrs, ...kids) => mk(false, tag, attrs, kids.flat());
+const sv = (tag, attrs, ...kids) => mk(true, tag, attrs, kids.flat());
+
+const FF = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+const font = (px, w = "") => `${w} ${px}px ${FF}`.trim();
+const cv = document.createElement("canvas").getContext("2d");
+function fit(text, maxW, font) {
+  cv.font = font;
+  if (cv.measureText(text).width <= maxW) return text;
+  let s = text;
+  while (s.length > 1 && cv.measureText(s + "…").width > maxW) s = s.slice(0, -1);
+  return s + "…";
+}
+function wrap(text, maxW, font, maxLines) {
+  cv.font = font;
+  const lines = []; let cur = "";
+  for (const w of String(text).split(/\s+/).filter(Boolean)) {
+    const t = cur ? cur + " " + w : w;
+    if (cv.measureText(t).width <= maxW || !cur) cur = t; else { lines.push(cur); cur = w; }
+  }
+  if (cur) lines.push(cur);
+  if (lines.length > maxLines) { lines.length = maxLines; lines[maxLines - 1] += " …"; }
+  return lines.map(l => fit(l, maxW, font));
+}
+const num = id => parseInt(String(id).replace(/\D+/g, ""), 10) || 0;
+const byCreated = (a, b) => a.created_at - b.created_at || num(a.id) - num(b.id);
+const fmtDur = s => s == null ? "—" : s < 90 ? `${Math.round(s)}s` : s < 5400 ? `${Math.round(s / 60)} min` :
+  s < 172800 ? `${(s / 3600).toFixed(1)} h` : `${(s / 86400).toFixed(1)} d`;
+const fmtTime = t => new Date(t * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+
+function tone(n) {
+  const st = n.status;
+  if (st === "done") return "t-done";
+  if (st === "in_progress" || st === "running") return "t-active";
+  if (st === "stuck" || st === "crashed") return "t-bad";
+  if (st === "handed_off") return "t-warn";
+  if (st === "open" || st === "cancelled") return "t-open";
+  return { handoff: "t-warn", decision: "t-decision", attempt: "t-attempt", fact: "t-fact", progress: "t-open",
+           commit: "t-commit", file: "t-file" }[n.kind] || "t-open";
+}
+
+function index(r) {
+  const d = { raw: r, nodes: new Map(), out: new Map(), inn: new Map() };
+  const push = (m, k, e) => { if (!m.has(k)) m.set(k, []); m.get(k).push(e); };
+  r.nodes.forEach(n => d.nodes.set(n.id, n));
+  r.edges.forEach(e => { push(d.out, e.src, e); push(d.inn, e.dst, e); });
+  return d;
+}
+const ofKind = k => [...D.nodes.values()].filter(n => n.kind === k).sort(byCreated);
+const from = (id, kind, nk) => (D.inn.get(id) || []).filter(e => e.kind === kind).map(e => D.nodes.get(e.src))
+  .filter(n => n && (!nk || n.kind === nk)).sort(byCreated);
+const to = (id, kind) => (D.out.get(id) || []).filter(e => e.kind === kind).map(e => D.nodes.get(e.dst))
+  .filter(Boolean).sort(byCreated);
+
+function taskInfo(t) {
+  const sessions = from(t.id, "works_on", "session"), handoffs = from(t.id, "for", "handoff");
+  const ctx = Math.max(0, ...sessions.map(s => s.data.ctx_max || 0));
+  const cfg = D.raw.settings || {};
+  return { sessions, handoffs, ctx, deps: to(t.id, "depends_on"), dependents: from(t.id, "depends_on", "task"),
+           ready: D.raw.ready.includes(t.id), claim: D.raw.claims[t.id],
+           split: t.status !== "done" && handoffs.length >= (cfg.split_after_handoffs || 2) };
+}
+
+function sessionEnd(s) {
+  const st = s.data.started || s.created_at;
+  if (s.data.duration_s != null) return st + s.data.duration_s;
+  return s.status === "running" ? D.raw.generated : Math.max(st, s.updated_at);
+}
+
+// ---------------------------------------------------------------- pan / zoom
+const svg = document.getElementById("svg");
+let vp = null, emptyMsg = "";
+const empty = m => { emptyMsg = m; };
+const view = () => (S.view[S.tab] ||= { x: 0, y: 0, k: 1, fit: true });
+function applyView() { const v = view(); vp.setAttribute("transform", `translate(${v.x} ${v.y}) scale(${v.k})`); }
+function fitView() {
+  const v = view(), r = svg.getBoundingClientRect(), bb = vp.getBBox();
+  if (!bb.width || !bb.height) return;
+  v.k = Math.min((r.width - 48) / bb.width, (r.height - 48) / bb.height, S.tab === "time" ? 2.5 : 1.4);
+  v.x = (r.width - bb.width * v.k) / 2 - bb.x * v.k;
+  v.y = (r.height - bb.height * v.k) / 2 - bb.y * v.k;
+  v.fit = false; applyView();
+}
+svg.addEventListener("wheel", e => {
+  e.preventDefault();
+  const v = view(), r = svg.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+  const k = Math.min(5, Math.max(0.15, v.k * Math.exp(-e.deltaY * 0.0015)));
+  v.x = mx - (mx - v.x) * (k / v.k); v.y = my - (my - v.y) * (k / v.k); v.k = k; applyView();
+}, { passive: false });
+svg.addEventListener("pointerdown", e => {
+  if (e.target.closest("[data-id]") || e.button !== 0) return;
+  const v = view(), sx = e.clientX, sy = e.clientY, ox = v.x, oy = v.y;
+  svg.setPointerCapture(e.pointerId); svg.classList.add("dragging");
+  const mv = ev => { v.x = ox + ev.clientX - sx; v.y = oy + ev.clientY - sy; applyView(); };
+  const up = () => { svg.classList.remove("dragging"); svg.removeEventListener("pointermove", mv);
+                     svg.removeEventListener("pointerup", up); };
+  svg.addEventListener("pointermove", mv); svg.addEventListener("pointerup", up);
+});
+window.addEventListener("resize", () => { if (D) { view().fit = true; render(); } });
+
+function select(id, opts = {}) {
+  const prevFocus = S.focus;
+  S.sel = id;
+  if (D.nodes.get(id)?.kind === "task" && opts.focus !== false) S.focus = id;
+  if (opts.tab) S.tab = opts.tab;
+  if (opts.tab || (S.tab === "hood" && S.focus !== prevFocus)) view().fit = true;
+  saveHash(); render();
+}
+function saveHash() {
+  const q = new URLSearchParams({ tab: S.tab });
+  if (S.sel) q.set("sel", S.sel);
+  if (S.focus) q.set("focus", S.focus);
+  try { history.replaceState(null, "", "#" + q); } catch (e) {}
+}
+function loadHash() {
+  const q = new URLSearchParams(location.hash.slice(1));
+  if (["tasks", "hood", "time"].includes(q.get("tab"))) S.tab = q.get("tab");
+  S.sel = q.get("sel"); S.focus = q.get("focus");
+}
+
+// ---------------------------------------------------------------- tab 1: task DAG
+const CARD = { w: 236, h: 84, gx: 84, gy: 26 };
+
+function renderTasks() {
+  const tasks = ofKind("task");
+  if (!tasks.length) { empty("No tasks yet — add some with `orch add`."); return; }
+  const dep = new Map(tasks.map(t => [t.id, to(t.id, "depends_on").map(x => x.id)]));
+  const layer = new Map();
+  const lv = (id, stack = new Set()) => {
+    if (layer.has(id)) return layer.get(id);
+    if (stack.has(id)) return 0;
+    stack.add(id);
+    let l = 0;
+    for (const d of dep.get(id) || []) l = Math.max(l, lv(d, stack) + 1);
+    stack.delete(id); layer.set(id, l); return l;
+  };
+  tasks.forEach(t => lv(t.id));
+  const cols = [];
+  tasks.forEach(t => (cols[layer.get(t.id)] ||= []).push(t));
+  const order = new Map();
+  cols[0].forEach((t, i) => order.set(t.id, i));
+  for (let c = 1; c < cols.length; c++) {
+    const bary = t => { const ds = dep.get(t.id).map(d => order.get(d)).filter(x => x != null);
+                        return ds.length ? ds.reduce((a, b) => a + b, 0) / ds.length : 0; };
+    cols[c].sort((a, b) => bary(a) - bary(b));
+    cols[c].forEach((t, i) => order.set(t.id, i));
+  }
+  const rows = Math.max(...cols.map(c => c.length)), pos = new Map();
+  cols.forEach((col, c) => col.forEach((t, i) => pos.set(t.id, {
+    x: c * (CARD.w + CARD.gx), y: i * (CARD.h + CARD.gy) + (rows - col.length) * (CARD.h + CARD.gy) / 2 })));
+
+  const edges = sv("g"), nodes = sv("g");
+  vp.append(edges, nodes);
+  for (const t of tasks) for (const d of dep.get(t.id)) {
+    const a = pos.get(d), b = pos.get(t.id);
+    if (!a || !b) continue;
+    const x1 = a.x + CARD.w, y1 = a.y + CARD.h / 2, x2 = b.x, y2 = b.y + CARD.h / 2, dx = Math.max(30, (x2 - x1) / 2);
+    const hot = S.sel === t.id || S.sel === d;
+    edges.append(sv("path", { class: "edge" + (hot ? " hot" : ""), "marker-end": hot ? "url(#arrow-hot)" : "url(#arrow)",
+      d: `M${x1} ${y1} C${x1 + dx} ${y1} ${x2 - dx} ${y2} ${x2} ${y2}` }));
+  }
+  for (const t of tasks) {
+    const p = pos.get(t.id), info = taskInfo(t), parent = t.data.parent;
+    const g = sv("g", { class: `node ${tone(t)}${S.sel === t.id ? " sel" : ""}`, "data-id": t.id,
+      transform: `translate(${p.x} ${p.y})`, onclick: () => select(t.id), ondblclick: () => select(t.id, { tab: "hood" }) },
+      sv("title", {}, `${t.id} ${t.title}\n${t.status}`),
+      sv("rect", { class: "shape", width: CARD.w, height: CARD.h, rx: 10 }),
+      sv("text", { class: "id", x: 12, y: 21 }, t.id),
+      sv("text", { class: "tag", x: CARD.w - 12, y: 21, "text-anchor": "end" }, t.status.toUpperCase()));
+    wrap(t.title, CARD.w - 24, font(12), 2).forEach((l, i) => g.append(sv("text", { x: 12, y: 40 + i * 15 }, l)));
+    const meta = [`${info.sessions.length} sess`, `${info.handoffs.length} handoff`];
+    if (info.ctx) meta.push(`ctx ${info.ctx}%`);
+    if (parent) meta.unshift(`↳ ${parent}`);
+    g.append(sv("text", { class: "sub", x: 12, y: CARD.h - 10 }, meta.join(" · ")));
+    let fx = CARD.w - 12;
+    for (const [on, label, cls] of [[info.ready, "READY", "t-active"], [info.split, "SPLIT?", "t-warn"],
+                                    [info.claim, "CLAIMED", "t-active"]]) {
+      if (!on) continue;
+      const w = label.length * 6.4 + 10; fx -= w;
+      g.append(sv("g", { class: cls }, sv("rect", { class: "shape", x: fx, y: CARD.h - 24, width: w, height: 16, rx: 8 }),
+        sv("text", { class: "tag", x: fx + w / 2, y: CARD.h - 12.5, "text-anchor": "middle" }, label)));
+      fx -= 4;
+    }
+    nodes.append(g);
+  }
+}
+
+// ---------------------------------------------------------------- tab 2: neighbourhood of one task
+const SIZE = { task: [160, 48], session: [112, 40], handoff: [132, 40], decision: [140, 40], attempt: [140, 40],
+               fact: [140, 40], progress: [132, 34], commit: [126, 34], file: [128, 26] };
+
+function nodeLabel(n) {
+  if (n.kind === "commit") return [(n.data.sha || n.id).slice(0, 8), n.title];
+  if (n.kind === "file") return [n.title.split("/").slice(-2).join("/"), ""];
+  return [n.id, n.title];
+}
+function shapeFor(n, w, h) {
+  const a = { class: "shape" }, x = -w / 2, y = -h / 2;
+  switch (n.kind) {
+    case "task": return sv("rect", { ...a, x, y, width: w, height: h, rx: 10 });
+    case "session": return sv("ellipse", { ...a, rx: w / 2, ry: h / 2 });
+    case "file": return sv("rect", { ...a, x, y, width: w, height: h, rx: h / 2, "stroke-dasharray": "4 3" });
+    case "decision": { const c = 12;
+      return sv("polygon", { ...a, points: `${x + c},${y} ${-x - c},${y} ${-x},0 ${-x - c},${-y} ${x + c},${-y} ${x},0` }); }
+    case "attempt": { const c = 12;
+      return sv("polygon", { ...a, points: `${x + c},${y} ${-x},${y} ${-x - c},${-y} ${x},${-y}` }); }
+    case "handoff": { const c = 12;
+      return sv("polygon", { ...a, points: `${x},${y} ${-x - c},${y} ${-x},${y + c} ${-x},${-y} ${x},${-y}` }); }
+    default: return sv("rect", { ...a, x, y, width: w, height: h, rx: 4 });
+  }
+}
+
+function hoodNodes(tid) {
+  const keep = new Set([tid]);
+  for (const e of [...(D.out.get(tid) || []), ...(D.inn.get(tid) || [])]) keep.add(e.src === tid ? e.dst : e.src);
+  const ids = [...keep].filter(i => i === tid || S.kinds.has(D.nodes.get(i).kind));
+  const set = new Set(ids);
+  return { ids, edges: D.raw.edges.filter(e => set.has(e.src) && set.has(e.dst)) };
+}
+
+function forceLayout(ids, edges, focus) {
+  const P = new Map();
+  ids.forEach((id, i) => {
+    const c = S.pos[id];
+    const a = i * 2.399963, r = id === focus ? 0 : 150 + 26 * Math.sqrt(i);
+    P.set(id, { id, x: c ? c.x : Math.cos(a) * r, y: c ? c.y : Math.sin(a) * r, fixed: !!c || id === focus,
+                size: SIZE[D.nodes.get(id).kind] });
+  });
+  if ([...P.values()].every(p => p.fixed)) return P;
+  const L = [...P.values()];
+  for (let it = 0; it < 300; it++) {
+    const cool = 1 - it / 300;
+    for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) {
+      const a = L[i], b = L[j]; let dx = a.x - b.x, dy = a.y - b.y, d2 = dx * dx + dy * dy;
+      if (d2 < 1) { dx = (i - j) * 0.5; dy = 0.5; d2 = 1; }
+      const d = Math.sqrt(d2), f = 90000 / d2 * cool, fx = dx / d * f, fy = dy / d * f;
+      if (!a.fixed) { a.x += fx; a.y += fy; } if (!b.fixed) { b.x -= fx; b.y -= fy; }
+      const ox = (a.size[0] + b.size[0]) / 2 + 14 - Math.abs(dx), oy = (a.size[1] + b.size[1]) / 2 + 14 - Math.abs(dy);
+      if (ox > 0 && oy > 0) {
+        const px = ox < oy ? Math.sign(dx || 1) * ox / 2 : 0, py = ox < oy ? 0 : Math.sign(dy || 1) * oy / 2;
+        if (!a.fixed) { a.x += px; a.y += py; } if (!b.fixed) { b.x -= px; b.y -= py; }
+      }
+    }
+    for (const e of edges) {
+      const a = P.get(e.src), b = P.get(e.dst), dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1;
+      const f = (d - 210) * 0.04 * cool, fx = dx / d * f, fy = dy / d * f;
+      if (!a.fixed) { a.x += fx; a.y += fy; } if (!b.fixed) { b.x -= fx; b.y -= fy; }
+    }
+    for (const p of L) if (!p.fixed) { p.x -= p.x * 0.004; p.y -= p.y * 0.004; }
+  }
+  P.forEach(p => { S.pos[p.id] = { x: p.x, y: p.y }; });
+  return P;
+}
+
+function boxEdge(a, b, sa) {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  if (!dx && !dy) return { x: a.x, y: a.y };
+  const s = Math.min(dx ? sa[0] / 2 / Math.abs(dx) : 1e9, dy ? sa[1] / 2 / Math.abs(dy) : 1e9, 1);
+  return { x: a.x + dx * s, y: a.y + dy * s };
+}
+
+function renderHood() {
+  const tasks = ofKind("task");
+  if (!S.focus || !D.nodes.has(S.focus)) S.focus = tasks[0]?.id;
+  if (!S.focus) { empty("No tasks yet — add some with `orch add`."); return; }
+  const { ids, edges } = hoodNodes(S.focus);
+  const P = forceLayout(ids, edges, S.focus);
+  const gE = sv("g"), gN = sv("g");
+  vp.append(gE, gN);
+    const weak = new Set(["by", "about", "touches", "scope"]);
+  for (const e of edges) {
+    const a = P.get(e.src), b = P.get(e.dst);
+    const sa = SIZE[D.nodes.get(e.src).kind], sb = SIZE[D.nodes.get(e.dst).kind];
+    const p1 = boxEdge(a, b, sa), p2 = boxEdge(b, a, sb);
+    const hot = S.sel !== S.focus && (S.sel === e.src || S.sel === e.dst);
+    gE.append(sv("line", { class: `edge${e.kind === "depends_on" ? " dep" : weak.has(e.kind) ? " weak" : ""}${hot ? " hot" : ""}`,
+      x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y, "marker-end": hot ? "url(#arrow-hot)" : "url(#arrow)" },
+      sv("title", {}, `${e.src} —${e.kind}→ ${e.dst}`)));
+  }
+  for (const id of ids) {
+    const n = D.nodes.get(id), p = P.get(id), [w, hh] = SIZE[n.kind], [l1, l2] = nodeLabel(n);
+    const g = sv("g", { class: `node ${tone(n)}${S.sel === id ? " sel" : ""}`, "data-id": id, transform: `translate(${p.x} ${p.y})` },
+      sv("title", {}, `${n.id} (${n.kind}${n.status ? ", " + n.status : ""})\n${n.title}`), shapeFor(n, w, hh));
+    if (l2) {
+      g.append(sv("text", { class: "id", x: 0, y: -2, "text-anchor": "middle" }, fit(l1, w - 22, font(12, 600))),
+               sv("text", { class: "sub", x: 0, y: 12, "text-anchor": "middle" }, fit(l2, w - 22, font(11))));
+    } else {
+      g.append(sv("text", { class: n.kind === "file" ? "sub" : "id", x: 0, y: 4, "text-anchor": "middle" }, fit(l1, w - 20, font(12))));
+    }
+    g.addEventListener("pointerdown", ev => startDrag(ev, id));
+    gN.append(g);
+  }
+}
+function startDrag(ev, id) {
+  if (ev.button !== 0) return;
+  ev.stopPropagation();
+  const k = view().k, p0 = { ...S.pos[id] }, sx = ev.clientX, sy = ev.clientY; let moved = false;
+  const mv = e => {
+    if (!moved && Math.hypot(e.clientX - sx, e.clientY - sy) < 4) return;
+    moved = true;
+    S.pos[id] = { x: p0.x + (e.clientX - sx) / k, y: p0.y + (e.clientY - sy) / k };
+    render();
+  };
+  const up = () => { window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", up);
+                     if (!moved) select(id); };
+  window.addEventListener("pointermove", mv); window.addEventListener("pointerup", up);
+}
+
+// ---------------------------------------------------------------- tab 3: session timeline
+const LANE = { label: 210, h: 92, bar: 38 };
+
+function renderTime() {
+  const tasks = ofKind("task"), sessions = ofKind("session");
+  if (!sessions.length) { empty("No sessions yet — start a run with `orch run`."); return; }
+  const marks = [];
+  for (const t of tasks) {
+    for (const n of from(t.id, "for")) if (["handoff", "commit", "attempt", "decision"].includes(n.kind)) marks.push({ t, n, at: n.created_at });
+  }
+  const iv = sessions.map(s => [s.data.started || s.created_at, sessionEnd(s)]).concat(marks.map(m => [m.at, m.at]));
+  const GAP = 900, BREAK = 44, W = Math.max(640, svg.getBoundingClientRect().width - LANE.label - 80);
+  iv.sort((a, b) => a[0] - b[0]);
+  const segs = [];
+  for (const [a, b] of iv) {
+    const last = segs[segs.length - 1];
+    if (last && a <= last.t1 + GAP) last.t1 = Math.max(last.t1, b); else segs.push({ t0: a, t1: b });
+  }
+  const busy = Math.max(1, segs.reduce((s, g) => s + (g.t1 - g.t0), 0)), pps = (W - BREAK * (segs.length - 1)) / busy;
+  let acc = LANE.label;
+  segs.forEach(g => { g.x0 = acc; g.x1 = acc + (g.t1 - g.t0) * pps; acc = g.x1 + BREAK; });
+  const X = t => {
+    for (const g of segs) if (t <= g.t1) return g.x0 + Math.max(0, t - g.t0) * pps;
+    return segs[segs.length - 1].x1;
+  };
+  const H = tasks.length * LANE.h, top = 34, cfg = D.raw.settings || {};
+
+  // axis + grid
+  const gx = sv("g");
+  vp.append(gx);
+  segs.forEach((g, i) => {
+    const span = g.t1 - g.t0, steps = [1, 5, 10, 30, 60, 300, 600, 1800, 3600, 7200, 21600, 43200, 86400];
+    const step = steps.find(s => span / s * 1 <= (g.x1 - g.x0) / 90) || steps[steps.length - 1];
+    const start = Math.ceil(g.t0 / step) * step;
+    gx.append(sv("line", { class: "axis", x1: g.x0, x2: g.x1, y1: top - 6, y2: top - 6 }));
+    for (let t = start; t <= g.t1; t += step) {
+      const x = X(t);
+      gx.append(sv("line", { class: "grid", x1: x, x2: x, y1: top - 6, y2: top + H }),
+        sv("text", { class: "sub", x, y: top - 12, "text-anchor": "middle" },
+          new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: step < 60 ? "2-digit" : undefined })));
+    }
+    const d0 = new Date(g.t0 * 1000).toLocaleDateString([], { month: "short", day: "numeric" });
+    gx.append(sv("text", { class: "sub", x: g.x0, y: top - 26 }, d0));
+    if (i > 0) {
+      const bx = g.x0 - BREAK / 2;
+      gx.append(sv("path", { class: "brk", d: `M${bx - 4} ${top - 12} l8 6 M${bx - 4} ${top + H} l8 -6` }),
+        sv("line", { class: "grid", x1: bx, x2: bx, y1: top - 6, y2: top + H }),
+        sv("text", { class: "sub", x: bx, y: top + H + 16, "text-anchor": "middle" }, `${fmtDur(g.t0 - segs[i - 1].t1)} idle`));
+    }
+  });
+
+  tasks.forEach((t, i) => {
+    const y = top + i * LANE.h, info = taskInfo(t);
+    const lab = sv("g", { class: `node ${tone(t)}${S.sel === t.id ? " sel" : ""}`, "data-id": t.id,
+      onclick: () => select(t.id), ondblclick: () => select(t.id, { tab: "hood" }) },
+      sv("rect", { class: "shape", x: 0, y: y + 4, width: LANE.label - 14, height: LANE.h - 12, rx: 8 }),
+      sv("text", { class: "id", x: 10, y: y + 24 }, t.id),
+      sv("text", { class: "tag", x: LANE.label - 24, y: y + 24, "text-anchor": "end" }, t.status.toUpperCase()));
+    wrap(t.title, LANE.label - 34, font(12), 2).forEach((l, j) => lab.append(sv("text", { x: 10, y: y + 42 + j * 14 }, l)));
+    vp.append(sv("line", { class: "lane", x1: 0, x2: segs[segs.length - 1].x1 + 20, y1: y + LANE.h - 2, y2: y + LANE.h - 2 }), lab);
+
+    for (const s of info.sessions) {
+      const a = X(s.data.started || s.created_at), b = Math.max(X(sessionEnd(s)), a + 6), w = b - a;
+      const ctx = s.data.ctx_max, thr = cfg.ctx_threshold || 60, hard = thr + (cfg.ctx_hard_margin || 15);
+      const g = sv("g", { class: `node ${tone(s)}${S.sel === s.id ? " sel" : ""}`, "data-id": s.id, onclick: () => select(s.id, { focus: false }) },
+        sv("title", {}, `${s.id} · ${s.status}\n${fmtTime(s.data.started || s.created_at)} · ${fmtDur(sessionEnd(s) - (s.data.started || s.created_at))}` +
+          (ctx != null ? `\nctx max ${ctx}% (handoff at ${thr}%)` : "")),
+        sv("rect", { class: "shape", x: a, y: y + 8, width: w, height: LANE.bar, rx: 6 }));
+      if (ctx != null) g.append(sv("rect", { class: ctx >= hard ? "ctxbad" : ctx >= thr ? "ctxwarn" : "ctxok",
+        x: a + 1.5, y: y + 8 + LANE.bar - 7, width: Math.max(0, w - 3), height: 4.5, rx: 2 }));
+      g.append(sv("svg", { x: a + 6, y: y + 8, width: Math.max(0, w - 10), height: LANE.bar - 6, overflow: "hidden" },
+        sv("text", { class: "id", x: 0, y: 14 }, s.id), sv("text", { class: "sub", x: 0, y: 27 }, ctx != null ? `ctx ${ctx}%` : "")));
+      vp.append(g);
+    }
+    const rowEnd = [];
+    for (const m of marks.filter(m => m.t.id === t.id).sort((a, b) => a.at - b.at)) {
+      const x = X(m.at);
+      let row = rowEnd.findIndex(e => x - e >= 16);
+      if (row < 0) row = rowEnd.length < 3 ? rowEnd.length : 0;
+      rowEnd[row] = x;
+      const my = y + 60 + row * 13, n = m.n, d = 5;
+      const shape = { handoff: sv("polygon", { class: "mark", points: `${x},${my - d} ${x + d},${my} ${x},${my + d} ${x - d},${my}` }),
+        commit: sv("rect", { class: "mark", x: x - 2.5, y: my - 7, width: 5, height: 14, rx: 1 }),
+        attempt: sv("path", { class: "mark", d: `M${x - 5} ${my - 5}L${x + 5} ${my + 5}M${x + 5} ${my - 5}L${x - 5} ${my + 5}`, "stroke-width": 2.5 }),
+        decision: sv("circle", { class: "mark", cx: x, cy: my, r: 5 }) }[n.kind];
+      vp.append(sv("g", { class: `node ${tone(n)}${S.sel === n.id ? " sel" : ""}`, "data-id": n.id, onclick: () => select(n.id, { focus: false }) },
+        sv("title", {}, `${n.kind} ${n.id}\n${n.title}\n${fmtTime(n.created_at)}`),
+        sv("rect", { x: x - 9, y: my - 9, width: 18, height: 18, fill: "transparent" }), shape));
+    }
+  });
+}
+
+// ---------------------------------------------------------------- side panel
+function ref(id) {
+  const n = D.nodes.get(id);
+  return h("a", { class: "node", title: n ? n.title : id, onclick: () => select(id, { focus: n?.kind === "task" ? undefined : false }) },
+    n && n.kind === "commit" ? (n.data.sha || id).slice(0, 8) : id);
+}
+const list = (items, f) => items.length ? h("ul", {}, items.map(x => h("li", {}, f(x)))) : h("p", { class: "muted" }, "none");
+const sec = (title, ...kids) => [h("h3", {}, title), ...kids];
+const kv = (k, v) => v == null || v === "" ? null : h("p", {}, h("span", { class: "muted" }, k + ": "), v);
+
+function renderPanel() {
+  const p = document.getElementById("panel");
+  const n = S.sel && D.nodes.get(S.sel);
+  if (!n) {
+    p.replaceChildren(h("p", { class: "muted" }, "Click a node to see its details. Double-click a task to open its graph. " +
+      "Scroll to zoom, drag the background to pan."));
+    return;
+  }
+  const out = [h("h2", {}, `${n.id}`), h("p", { class: "muted" }, [n.kind, n.status].filter(Boolean).join(" · "))];
+  if (n.kind !== "commit" && n.kind !== "file") out.push(h("p", {}, n.title));
+  if (n.kind === "task") {
+    const i = taskInfo(n), d = n.data;
+    if (n.body) out.push(...sec("Description", h("p", {}, n.body)));
+    if (d.accept) out.push(...sec("Done when", h("p", {}, d.accept)));
+    if (d.verify) out.push(...sec("Verify command", h("pre", {}, d.verify)));
+    if (d.last_verify) out.push(...sec(`Last verify — ${d.last_verify.ok ? "passed" : "FAILED"} (${d.last_verify.session || "?"})`,
+      h("pre", {}, (d.last_verify.output || "").trim() || "(no output)")));
+    if (d.summary) out.push(...sec("Completion summary", h("p", {}, d.summary)));
+    if (d.merge_conflict) out.push(...sec("Merge conflict", h("p", {}, d.merge_conflict.join(", "))));
+    const flags = [i.ready && "ready to claim", i.split && "split suggested", i.claim && `claimed by ${i.claim.session_id || i.claim.owner}`].filter(Boolean);
+    if (flags.length) out.push(h("p", {}, flags.join(" · ")));
+    out.push(...sec("Depends on", list(i.deps, x => [ref(x.id), ` ${x.status} — ${x.title}`])),
+      ...sec("Unlocks", list(i.dependents, x => [ref(x.id), ` ${x.status} — ${x.title}`])));
+    if (d.parent) out.push(h("p", {}, "Subtask of ", ref(d.parent)));
+    out.push(...sec(`Sessions (${i.sessions.length})`, list(i.sessions, s =>
+      [ref(s.id), ` ${s.status} · ${fmtDur(s.data.duration_s)} · ctx max ${s.data.ctx_max ?? "?"}%`])));
+    out.push(...sec(`Handoffs (${i.handoffs.length})`, i.handoffs.length ? i.handoffs.map(x =>
+      h("div", {}, h("p", { class: "muted" }, [ref(x.id), ` by `, ref((D.out.get(x.id) || []).find(e => e.kind === "by")?.dst || "?")]),
+        h("pre", {}, x.body))) : h("p", { class: "muted" }, "none")));
+    for (const k of ["decision", "attempt", "fact", "progress"]) {
+      const ns = from(n.id, "for", k);
+      if (ns.length) out.push(...sec(`${k[0].toUpperCase() + k.slice(1)}s (${ns.length})`, list(ns, x =>
+        [ref(x.id), ` ${x.title}`, x.data.why ? h("span", { class: "muted" }, ` — ${x.data.why}`) : null,
+         x.data.files?.length ? h("div", { class: "muted" }, x.data.files.join(", ")) : null])));
+    }
+    const cs = from(n.id, "for", "commit");
+    out.push(...sec(`Commits (${cs.length})`, list(cs, c => [h("code", {}, (c.data.sha || "").slice(0, 8)), ` ${c.title}`])));
+  } else if (n.kind === "session") {
+    const d = n.data, t = to(n.id, "works_on")[0];
+    out.push(kv("task", t ? ref(t.id) : null), kv("agent", d.agent), kv("started", fmtTime(d.started || n.created_at)),
+      kv("duration", fmtDur(d.duration_s)), kv("exit code", d.exit_code),
+      kv("context", d.ctx_max != null ? `max ${d.ctx_max}% (last ${d.ctx_pct}%, ${d.ctx_used ?? "?"} / ${d.ctx_window ?? "?"} tokens)` : null),
+      kv("completed", d.completed), kv("agent session", d.agent_session), kv("transcript", d.transcript));
+    const prev = to(n.id, "continues")[0];
+    if (prev) out.push(kv("continues", ref(prev.id)));
+    const made = [...(D.inn.get(n.id) || [])].filter(e => e.kind === "by").map(e => D.nodes.get(e.src)).filter(Boolean).sort(byCreated);
+    out.push(...sec(`Recorded (${made.length})`, list(made, x => [ref(x.id), ` ${x.kind}: ${x.title}`])));
+    if (d.error) out.push(...sec("Error", h("pre", {}, d.error)));
+  } else if (n.kind === "commit") {
+    out.push(kv("sha", h("code", {}, n.data.sha)), h("p", {}, n.title),
+      ...sec("Files", list(n.data.files || [], f => h("code", {}, f))));
+  } else if (n.kind === "file") {
+    out.push(h("p", {}, h("code", {}, n.title)),
+      ...sec("Touched by commits", list(from(n.id, "touches", "commit"), c => [ref(c.id), ` ${c.title}`])),
+      ...sec("In scope of", list(from(n.id, "scope", "task"), t => [ref(t.id), ` ${t.title}`])),
+      ...sec("Facts about it", list(from(n.id, "about"), f => [ref(f.id), ` ${f.title}`])));
+  } else {
+    if (n.body) out.push(h("pre", {}, n.body));
+    const t = to(n.id, "for")[0], s = to(n.id, "by")[0];
+    out.push(kv("task", t ? ref(t.id) : null), kv("session", s ? ref(s.id) : null), kv("created", fmtTime(n.created_at)),
+      kv("why", n.data.why), kv("files", n.data.files?.join(", ")));
+  }
+  p.replaceChildren(...out.flat().filter(Boolean));
+}
+
+// ---------------------------------------------------------------- chrome
+function renderHeader() {
+  const r = D.raw, tasks = ofKind("task"), counts = {};
+  tasks.forEach(t => counts[t.status] = (counts[t.status] || 0) + 1);
+  document.querySelector("#title span").textContent = r.repo ? `· ${r.repo}` : "";
+  const order = ["done", "in_progress", "open", "stuck"];
+  const chips = order.filter(s => counts[s]).map(s => h("span", { class: `chip ${tone({ status: s })}` }, `${counts[s]} ${s.replace("_", " ")}`));
+  chips.push(h("span", { class: "chip" }, `${ofKind("session").length} sessions`),
+             h("span", { class: "chip" }, `${ofKind("handoff").length} handoffs`));
+  if (r.ready.length) chips.push(h("span", { class: "chip t-active" }, `ready: ${r.ready.join(", ")}`));
+  document.getElementById("chips").replaceChildren(...chips);
+  document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === S.tab));
+  const live = document.getElementById("live");
+  live.className = BOOT.live ? "on" : "";
+  live.textContent = (BOOT.live ? "live · " : "snapshot · ") + new Date(r.generated * 1000).toLocaleTimeString();
+}
+
+function renderToolbar() {
+  const tb = document.getElementById("toolbar"), kids = [];
+  if (S.tab === "hood") {
+    kids.push(h("label", {}, "Task ", h("select", { onchange: e => { S.focus = e.target.value; S.sel = S.focus; view().fit = true; saveHash(); render(); } },
+      ofKind("task").map(t => h("option", { value: t.id, selected: t.id === S.focus ? "" : null }, `${t.id} — ${t.title.slice(0, 50)}`)))));
+    for (const k of ALL_KINDS.filter(k => k !== "task")) {
+      kids.push(h("label", {}, h("input", { type: "checkbox", checked: S.kinds.has(k) ? "" : null,
+        onchange: e => { e.target.checked ? S.kinds.add(k) : S.kinds.delete(k); view().fit = true; render(); } }), k));
+    }
+  } else if (S.tab === "tasks") {
+    kids.push(h("span", { class: "muted" }, "Left-to-right = execution order (a task starts after everything left of it is merged)."));
+  } else {
+    kids.push(h("span", { class: "muted" }, "One lane per task. Bars are sessions; the strip under a bar is peak context fill vs. the handoff threshold."));
+  }
+  kids.push(h("span", { class: "sp" }), h("button", { onclick: () => { view().fit = true; render(); } }, "Fit"));
+  tb.replaceChildren(...kids);
+}
+
+function renderLegend() {
+  const sw = (cls, text) => h("span", { class: cls }, h("i", { style: "" }), text);
+  const items = S.tab === "time"
+    ? [["t-done", "done"], ["t-active", "running"], ["t-warn", "handed off"], ["t-bad", "crashed"], ["t-warn", "◆ handoff"], ["t-attempt", "✕ failed attempt"],
+       ["t-decision", "● decision"], ["t-commit", "▮ commit"]]
+    : S.tab === "tasks"
+      ? [["t-done", "done"], ["t-active", "in progress / ready"], ["t-open", "open"], ["t-bad", "stuck"], ["t-warn", "split suggested"]]
+      : [["t-open", "task / session status colours as in Tasks"], ["t-warn", "handoff"], ["t-decision", "decision"], ["t-attempt", "attempt"],
+         ["t-fact", "fact"], ["t-commit", "commit"], ["t-file", "file"]];
+  document.getElementById("legend").replaceChildren(...items.map(([c, t]) => sw(c, t)));
+}
+
+function defs() {
+  const marker = (id, cls) => sv("marker", { id, viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: "auto-start-reverse" },
+    sv("path", { d: "M0 0L10 5L0 10z", style: `fill:${cls}` }));
+  return sv("defs", {}, marker("arrow", "var(--muted)"), marker("arrow-hot", "var(--accent)"));
+}
+
+function render() {
+  if (!D) return;
+  renderHeader(); renderToolbar(); renderLegend();
+  vp = sv("g");
+  svg.replaceChildren(defs(), vp);
+  emptyMsg = "";
+  ({ tasks: renderTasks, hood: renderHood, time: renderTime })[S.tab]();
+  const box = document.getElementById("empty");
+  box.hidden = !emptyMsg; box.textContent = emptyMsg; svg.style.display = emptyMsg ? "none" : "";
+  if (!emptyMsg) { if (view().fit) fitView(); else applyView(); }
+  renderPanel();
+}
+
+document.querySelectorAll("#tabs button").forEach(b => b.addEventListener("click", () => {
+  S.tab = b.dataset.tab; saveHash(); render();
+}));
+
+// ---------------------------------------------------------------- data
+function setData(r) {
+  const key = JSON.stringify({ n: r.nodes, e: r.edges, c: r.claims, y: r.ready });
+  if (key === rawKey && D) { D.raw.generated = r.generated; renderHeader(); return; }
+  rawKey = key; raw = r; D = index(r);
+  if (S.sel && !D.nodes.has(S.sel)) S.sel = null;
+  if (S.sel && !S.focus && D.nodes.get(S.sel).kind === "task") S.focus = S.sel;
+  render();
+}
+async function poll() {
+  try {
+    const r = await (await fetch("data.json", { cache: "no-store" })).json();
+    setData(r);
+  } catch (e) {
+    const l = document.getElementById("live"); l.className = ""; l.textContent = "disconnected — retrying";
+  }
+}
+
+loadHash();
+if (BOOT.live) { poll(); setInterval(poll, 3000); } else setData(BOOT.data);
+</script>
+</body>
+</html>

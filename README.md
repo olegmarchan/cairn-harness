@@ -354,7 +354,7 @@ orch ready
 orch show T1
 orch show S3
 orch brief --task T1
-orch graph > graph.mmd
+orch viz --serve --open        # live graph in the browser, see "Visualize the graph" below
 tail -f .orch/sessions/S3/agent.log
 ```
 
@@ -368,6 +368,42 @@ Task states are:
 - `in_progress` — claimed by a live worker;
 - `done` — verify passed in both task and integration worktrees, and the branch was merged;
 - `stuck` — session/crash limit reached, human intervention needed.
+
+#### Visualize the graph
+
+Interactive page (one self-contained HTML file, no network access needed):
+
+```bash
+orch viz                       # writes .orch/viz.html
+orch viz --open                # ... and opens it
+orch viz --serve --open        # live: follows a running `orch run`, refreshes every 3 s (127.0.0.1:8765)
+orch viz --serve --port 0      # pick a free port
+```
+
+Three views, switchable at the top; the side panel shows the selected node in full (handoff text, decisions with
+reasons, failed attempts, last verify output, commits, sessions):
+
+- **Tasks** — the dependency DAG, left to right in execution order. Cards are coloured by status and carry
+  `READY`, `CLAIMED` and `SPLIT?` flags plus session/handoff counts and peak context fill.
+  Double-click a card to open its graph.
+- **Task graph** — one task and its direct neighbours (sessions, handoffs, decisions, attempts, facts, progress,
+  commits, files). Toggle node kinds in the toolbar, drag nodes, scroll to zoom. Dotted edges are bookkeeping
+  (`by`, `about`, `touches`, `scope`); hover an edge for its meaning.
+- **Timeline** — one lane per task, one bar per session. The strip under a bar is peak context fill against the
+  handoff threshold (green / amber above the threshold / red above the hard limit). Diamonds are handoffs, crosses
+  are failed attempts, dots are decisions, ticks are commits. Idle gaps longer than 15 minutes are collapsed.
+
+Text exports for docs and other tools:
+
+```bash
+orch graph > graph.mmd                        # Mermaid; node colours follow status
+orch graph --task T3                          # T3 and its neighbours, all node kinds
+orch graph --kinds task                       # only the task dependency graph
+orch graph --format dot -o graph.dot          # Graphviz: dot -Tsvg graph.dot -o graph.svg
+```
+
+Mermaid renders natively in GitHub/GitLab markdown (` ```mermaid `), mermaid.live, and the VS Code Mermaid
+preview. `orch viz` reads `graph.db` only; it never writes to the graph.
 
 ### 7. Resume or recover
 
@@ -489,7 +525,9 @@ group on timeout or Ctrl-C). Only run them on repositories and machines where th
 
 ## What has been verified
 
-- `python3 -m unittest discover -s tests` (10 tests). A fake agent covers: dependent tasks, threshold handoff,
+- `python3 -m unittest discover -s tests` (24 tests, including graph export and the visualization page's data and
+  embedding). The HTML views were checked by hand in headless Chrome against a real run (`pet-draft`) and a synthetic
+  graph with handoffs, a stuck task, a running session and multi-day idle gaps. A fake agent covers: dependent tasks, threshold handoff,
   automatic handoff after a crash, an agent lying about completion → `stuck`, splitting via subtask, parallelism 3,
   cleanup of verify artifacts, stale facts, TTL and reap, crash-loop protection, no rollback of an earlier merge
   after a failed no-op merge.
