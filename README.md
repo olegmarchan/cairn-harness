@@ -564,6 +564,31 @@ group on timeout or Ctrl-C). Only run them on repositories and machines where th
 - Next steps: task weights or priorities, search across other workers' traces (`agent.log`), an MCP wrapper
   around `orch`, a "thin planner" mode that fills the graph with tasks from a spec.
 
+## Alternatives
+
+This space moves fast and several projects solve neighbouring problems well. The notes below come from the
+projects' public READMEs and documentation as checked in December 2026; they may be out of date, and corrections
+are welcome. "Not mentioned" means we did not find it in their docs, not that it does not exist.
+
+What cairn-harness is built around, in one sentence: a deterministic harness that forces a handoff when the
+context window fills up, gives the next session a briefing queried from a task graph, and lets only a passing
+`verify` (in the task branch and again after the merge) mark a task `done`.
+
+| Category | Projects | Good for | How cairn-harness differs |
+|---|---|---|---|
+| Task graph and memory for agents | [Beads](https://github.com/gastownhall/beads) | A dependency-aware issue graph that agents claim work from (`ready`, `claim`, `close`) | It is the data layer. The agent drives it; there are no managed workers, per-task worktrees, context thresholds or verify-gated completion |
+| | [Gas Town](https://github.com/gastownhall/gastown) | A workspace manager built on Beads, with a coordinator, workers and a watcher role that nudges stuck agents or triggers a handoff | Handoffs are triggered by supervising agent roles rather than by a fixed context threshold enforced in hooks |
+| | [Ralph](https://github.com/snarktank/ralph) | A simple loop: a fresh context per iteration, state in git and progress/PRD files | Sequential, with no dependency graph, parallel worktrees or merge verification |
+| | [claude-mem](https://github.com/thedotmack/claude-mem), [mem0](https://github.com/mem0ai/mem0), [Letta](https://github.com/letta-ai/letta) | Remembering facts across sessions | Memory only; they do not schedule work or decide when a task is finished |
+| Parallel agent managers | [vibe-kanban](https://github.com/BloopAI/vibe-kanban), [Claude Squad](https://github.com/smtg-ai/claude-squad), [Emdash](https://github.com/generalaction/emdash), [Conductor](https://www.conductor.build), [groundcrew](https://github.com/ClipboardHealth/groundcrew), [vigilante](https://github.com/aliengiraffe/vigilante), [ordewell](https://github.com/ordewell/ordewell), [agetor](https://github.com/alamops/agetor) | A UI or kanban over many agents in isolated worktrees, with a human reviewing and merging | Mostly built for interactive supervision. Completion checks are left to the reviewer or to the agent's own prompt, and a context-limit handoff is not mentioned. agetor does pass a structured handoff between pipeline steps, which is workflow routing rather than a context-limit transfer |
+| Vendor-native agents | Claude Code [subagents and agent teams](https://code.claude.com/docs/en/sub-agents), [GitHub Copilot cloud agent](https://docs.github.com/en/copilot/concepts/agents/coding-agent/about-coding-agent), [Devin](https://docs.devin.ai/get-started/devin-intro) | Staying inside one vendor's tooling: separate subagent contexts, resumable sessions and auto-compaction in Claude Code; one pull request per task in a cloud sandbox for Copilot; parallel cloud sessions for Devin | Tied to one vendor. cairn-harness runs the same graph and rules over Copilot CLI, Claude Code, the CodeMie wrapper or any command, and keeps all state in your repository |
+| Agent frameworks | [LangGraph](https://github.com/langchain-ai/langgraph) | Building your own agent runtime; the graph is the control flow of an LLM application | A different level: cairn-harness orchestrates existing coding-agent CLIs, and its graph is the work to be done in a repository |
+
+Choose cairn-harness when you want long, multi-task changes to survive context limits and crashes, and you want a
+task to count as finished only when an independent check says so. Choose something else when you want a graphical
+workspace, a hosted service, or the tightest integration with a single vendor's agent. These tools combine well:
+for example, a memory layer such as claude-mem can run inside a worker session.
+
 ## License
 
 Copyright (C) 2026 Oleh Marchan. Licensed under the [GNU Affero General Public License v3.0](LICENSE)
