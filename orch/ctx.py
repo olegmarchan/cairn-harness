@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import os
-import shlex
+import re
 from pathlib import Path
 
 
@@ -75,22 +75,53 @@ def measure(agent, payload, window):
     return int(100 * used / win), used, win
 
 
+_HEREDOC = re.compile(r"(?<!<)<<(?!<)-?[ \t]*(['\"]?)([A-Za-z_]\w*)\1")
+_TOKEN = re.compile(r"""
+      (?P<continuation>\\\n)
+    | (?P<escaped>\\.)
+    | '(?P<single>[^']*)'
+    | "(?P<double>(?:\\.|[^"\\])*)"
+    | (?P<comment>(?<![^\s;&|()<>])\#[^\n]*)
+    | (?P<redirect>&>|[<>]&?)
+    | (?P<separator>[\n;&|()])
+    | (?P<space>[ \t\r]+)
+    | (?P<plain>[^\\'"\#<>\n;&|() \t\r]+|\#)
+""", re.VERBOSE | re.DOTALL)
+
+
+def _strip_heredocs(cmd):
+    """Drop heredoc bodies: they are data, not commands (and may hold unbalanced quotes)."""
+    lines, out, i = cmd.split("\n"), [], 0
+    while i < len(lines):
+        out.append(lines[i])
+        delimiters = [m.group(2) for m in _HEREDOC.finditer(lines[i])]
+        i += 1
+        for d in delimiters:
+            end = next((j for j in range(i, len(lines)) if lines[j].lstrip("\t") == d), None)
+            if end is not None:
+                i = end + 1
+    return "\n".join(out)
+
+
 def only_orch_or_git(cmd):
     """True if every command in a shell line is `orch`/`git` (or `cd`). A drift guardrail, not a sandbox."""
-    try:
-        lx = shlex.shlex(cmd or "", posix=True, punctuation_chars=True)
-        lx.whitespace_split = True
-        toks = list(lx)
-    except ValueError:
-        return False
-    first, ok = True, bool(toks)
-    for t in toks:
-        if t and set(t) <= set(";&|()\n"):
-            first = True
-        elif first:
-            ok = ok and (t in ("orch", "git", "cd") or t.endswith("/orch"))
-            first = False
-    return ok
+    text = _strip_heredocs(cmd or "")
+    pos, word, commands, first = 0, None, [], True
+    while pos <= len(text):
+        m = _TOKEN.match(text, pos) if pos < len(text) else None
+        if m is None and pos < len(text):
+            return False  # unterminated quote or trailing backslash
+        kind = m.lastgroup if m else "separator"
+        pos = m.end() if m else pos + 1
+        if kind in ("plain", "single", "double", "escaped"):
+            word = (word or "") + (m.group(kind)[1:] if kind == "escaped" else m.group(kind))
+        elif kind != "continuation":
+            if word is not None and first:
+                commands.append(word)
+                first = False
+            word = None
+            first = first or kind == "separator"
+    return bool(commands) and all(c in ("orch", "git", "cd") or c.endswith("/orch") for c in commands)
 
 
 def handle(event, payload, store, project, env=os.environ):

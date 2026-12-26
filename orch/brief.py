@@ -22,6 +22,12 @@ def _cut(s, n=MAX_BODY):
     return s if len(s) <= n else s[:n] + f"\n…[truncated {len(s) - n} chars]"
 
 
+def _cut_head(s, n):
+    """Keep the end: command output reports its errors last."""
+    s = s or ""
+    return s if len(s) <= n else f"…[truncated {len(s) - n} chars]\n" + s[-n:]
+
+
 def _tail(items, n=MAX_LIST):
     return items[-n:], max(0, len(items) - n)
 
@@ -77,7 +83,7 @@ def build(store, project, tid, session_id=None):
         warn.append(f"This task has already been handed off {len(handoffs)} times. Strongly consider splitting it: "
                     f"`orch subtask \"…\" --verify \"…\"` creates a subtask this task will wait for.")
     if d.get("last_verify") and not d["last_verify"].get("ok"):
-        warn.append("Last verify FAILED:\n```\n" + _cut(d["last_verify"].get("output", ""), 2500) + "\n```")
+        warn.append("Last verify FAILED:\n```\n" + _cut_head(d["last_verify"].get("output", ""), 2500) + "\n```")
     if d.get("merge_conflict"):
         warn.append(f"Merging into `{INTEGRATION_BRANCH}` conflicted on: {', '.join(d['merge_conflict'])}. "
                     f"Run `git merge {INTEGRATION_BRANCH}`, resolve, commit.")

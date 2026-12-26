@@ -218,6 +218,45 @@ class HookTests(Base):
         self.assertEqual(ctx.measure("codemie-claude", {"transcript_path": str(cp)}, 200)[0], 50)
 
 
+class CommandFilterTests(unittest.TestCase):
+    def assert_filter(self, expected, *commands):
+        for cmd in commands:
+            with self.subTest(cmd=cmd):
+                self.assertIs(ctx.only_orch_or_git(cmd), expected)
+
+    def test_allows_orch_and_git_in_every_shell_form(self):
+        self.assert_filter(
+            True,
+            'orch note progress "a" && \\\norch note fact "b" --files x && \\\n  orch handoff \\\n  --state "c"',
+            'git add a.py \\\n  b.py',
+            'orch handoff --state "line one\nrm -rf is only text; | here"',
+            "git commit -m \"$(cat <<'EOF'\nsubject\n\nit's a \"body\"\nEOF\n)\"",
+            "git commit -F - <<-EOF\n\tdon't stop\n\tEOF\norch complete done",
+            "# save state; don't lose it\ngit add -A  # everything\norch handoff -m '#1 done'",
+            "git status 2>&1\ngit log -1 >/dev/null 2>&1; orch ls &>/dev/null",
+            "git commit -am x\n\n",
+        )
+
+    def test_denies_other_commands_wherever_they_hide(self):
+        self.assert_filter(
+            False,
+            'orch note progress "a"\nrm -rf x',
+            'git status\n\nrm -rf x',
+            'orch ls # note\nrm -rf x',
+            'git log x#y && rm -rf x',
+            'orch note progress "#1" && rm -rf x',
+            'orch ls && \\\nrm -rf x',
+            'orch ls \\\\\nrm -rf x',
+            'orch ls & rm -rf x',
+            'orch note x $(rm -rf x)',
+            "git commit -F - <<EOF\nmsg\nEOF\nrm -rf x",
+            "orch ls <<< a\nrm -rf x",
+            "orch note 'unterminated",
+            "",
+            "# only a comment",
+        )
+
+
 class AdapterTests(unittest.TestCase):
     def test_codemie_claude_command_keeps_claude_flags_and_wrapper_routing(self):
         a = CodemieClaude(Path("/tmp/orch"), model="claude-sonnet", profile="team", provider="litellm")
@@ -245,6 +284,15 @@ class BriefTests(Base):
         (wt / "a.py").write_text("2")
         gitops.commit_all(wt, "a2")
         self.assertIn("STALE", build(self.st, self.p, tid))
+
+    def test_failed_verify_output_keeps_the_error_at_the_end(self):
+        tid = self.st.add_task("t")
+        output = "FIRST-LINE\n" + "passing test\n" * 400 + "AssertionError: THE-REAL-REASON"
+        self.st.update_node(tid, data={"last_verify": {"ok": False, "output": output}})
+        text = build(self.st, self.p, tid)
+        self.assertIn("THE-REAL-REASON", text)
+        self.assertIn("truncated", text)
+        self.assertNotIn("FIRST-LINE", text)
 
 
 class EndToEnd(Base):
