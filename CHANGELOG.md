@@ -14,6 +14,8 @@ All notable changes to this project are documented here. The format follows
   module directory), without layer and boilerplate names like `index` or `server` (`orch groups` lists the result).
 - `orch add --group NAME`, `orch subtask --group` and `orch group --name NAME T1 T2` / `--clear` name a group by
   hand; a name always wins over the inferred groups, and subtasks inherit their parent's group.
+- `orch viz` opens on a new Attention view: stuck, failing, conflicting and stale tasks with how many tasks each
+  holds up, the running sessions with their context fill, and the tasks that are ready to start.
 - `orch viz` Tasks view for large projects: a status board of groups (needs attention, in progress, ready,
   waiting, completed) with finished work rolled up, and a drill-down into a group with its neighbouring tasks.
 

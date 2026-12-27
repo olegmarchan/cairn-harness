@@ -100,6 +100,29 @@ svg text.sub { fill: var(--muted); font-size: 11px; }
 svg text.tag { font-size: 10px; font-weight: 600; fill: var(--c); }
 svg .edge { fill: none; stroke: var(--line); stroke-width: 1.5; }
 svg .edge.hot { stroke: var(--accent); stroke-width: 2; }
+#list { flex: 1; min-height: 0; overflow: auto; padding: 16px 20px 32px; }
+#list .summary { display: flex; flex-wrap: wrap; gap: 10px; }
+#list .stat { flex: 1 1 130px; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--c); background: var(--b); }
+#list .stat b { display: block; font-size: 26px; line-height: 1.1; }
+#list .stat span { font-size: 12px; color: var(--muted); }
+#list .progress { height: 6px; border-radius: 3px; background: var(--line); margin: 12px 0 4px; overflow: hidden; }
+#list .progress i { display: block; height: 100%; background: var(--done); }
+#list h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 22px 0 6px; }
+#list .row { border: 1px solid var(--line); border-left: 4px solid var(--c); border-radius: 8px; padding: 9px 12px; margin: 7px 0;
+  background: var(--panel); cursor: pointer; }
+#list .row:hover { border-color: var(--accent); border-left-color: var(--c); }
+#list .row.sel { outline: 2px solid var(--accent); }
+#list .badge { display: inline-block; font-size: 11px; font-weight: 600; letter-spacing: .04em; color: var(--c); background: var(--b);
+  border: 1px solid var(--c); border-radius: 999px; padding: 0 8px; margin: 0 6px 4px 0; }
+#list .why { color: var(--muted); font-size: 13px; margin-top: 2px; }
+#list pre { margin: 6px 0 0; padding: 6px 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; white-space: pre-wrap;
+  font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; max-height: 110px; overflow: auto; }
+#list code { display: inline-block; margin-top: 6px; font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); }
+#list .ok { color: var(--done); font-weight: 600; margin: 18px 0; }
+#list .hintline { color: var(--muted); font-size: 13px; margin: 4px 0; }
+.meter { display: inline-block; width: 90px; height: 6px; border-radius: 3px; background: var(--line); vertical-align: middle; overflow: hidden; }
+.meter i { display: block; height: 100%; } .meter i.m-ok { background: var(--done); } .meter i.m-warn { background: var(--warn); } .meter i.m-bad { background: var(--bad); }
+.tab-count { margin-left: 6px; font-size: 11px; font-weight: 700; padding: 0 6px; border-radius: 999px; background: var(--bad); color: #fff; }
 svg .stickybg { fill: var(--bg); }
 svg .dim { opacity: .3; }
 svg .elabel { fill: var(--muted); font-size: 10px; }
@@ -131,6 +154,7 @@ svg .mark { fill: var(--b); stroke: var(--c); stroke-width: 1.5; }
   <h1 id="title">orch <span></span></h1>
   <div class="chips" id="chips"></div>
   <nav id="tabs">
+    <button data-tab="attention">Attention</button>
     <button data-tab="tasks">Tasks</button>
     <button data-tab="hood">Task graph</button>
     <button data-tab="time">Timeline</button>
@@ -141,6 +165,7 @@ svg .mark { fill: var(--b); stroke: var(--c); stroke-width: 1.5; }
   <section id="stage">
     <div id="toolbar"></div>
     <div id="empty" class="empty" hidden></div>
+    <div id="list" hidden></div>
     <svg id="svg" role="img" aria-label="orch graph"></svg>
     <div id="legend"></div>
   </section>
@@ -154,7 +179,7 @@ const ALL_KINDS = ["task", "session", "handoff", "decision", "attempt", "fact", 
 
 // ---------------------------------------------------------------- state
 let D = null;                                  // indexed snapshot
-const S = { tab: "tasks", sel: null, focus: null, kinds: new Set(ALL_KINDS.filter(k => k !== "file")),
+const S = { tab: "attention", attnAll: {}, sel: null, focus: null, kinds: new Set(ALL_KINDS.filter(k => k !== "file")),
             pos: {}, view: {}, group: null, grouping: null, hideDone: null, layout: null, tz: null, tmarks: null };
 let raw = null, rawKey = "";
 
@@ -309,8 +334,111 @@ function saveHash() {
 }
 function loadHash() {
   const q = new URLSearchParams(location.hash.slice(1));
-  if (["tasks", "hood", "time"].includes(q.get("tab"))) S.tab = q.get("tab");
+  if (["attention", "tasks", "hood", "time"].includes(q.get("tab"))) S.tab = q.get("tab");
   S.sel = q.get("sel"); S.focus = q.get("focus"); S.group = q.get("g");
+}
+
+// ---------------------------------------------------------------- tab 0: attention
+const SEV_TONE = ["t-bad", "t-bad", "t-warn"], SECTION_LIMIT = 12;
+
+// What needs a person, ordered by how much it holds up: stuck or failing tasks first, with the number of
+// tasks waiting behind each one.
+function attentionModel() {
+  const cfg = D.raw.settings || {}, now = D.raw.generated, items = [], running = [];
+  const live = t => { const c = D.raw.claims[t.id]; return !!c && c.expires_at > now; };
+  const waiting = id => {   // unfinished tasks that wait, directly or through others, for this one
+    const seen = new Set(), todo = [id];
+    while (todo.length) for (const d of from(todo.pop(), "depends_on", "task")) if (d.status !== "done" && !seen.has(d.id)) { seen.add(d.id); todo.push(d.id); }
+    return seen.size;
+  };
+  for (const t of ofKind("task")) {
+    if (t.status === "done") continue;
+    const info = taskInfo(t), d = t.data, lv = d.last_verify, badges = [], reasons = [];
+    let sev = 9, hint = "", detail = "";
+    const flag = (s, badge, reason) => { sev = Math.min(sev, s); badges.push(badge); reasons.push(reason); };
+    if (t.status === "stuck") {
+      flag(0, "STUCK", `${info.sessions.length} of ${cfg.max_sessions || "?"} sessions used`);
+      hint = `orch show ${t.id}   # fix or split it, then: orch reset ${t.id}`;
+    }
+    if (d.merge_conflict && d.merge_conflict.length) flag(1, "MERGE CONFLICT", `conflicts in ${d.merge_conflict.join(", ")}`);
+    if (lv && !lv.ok && t.status !== "stuck") flag(1, "VERIFY FAILED", `the last verify (${lv.session || "?"}) failed`);
+    if (lv && !lv.ok) detail = String(lv.output || "").trim().split("\n").slice(-4).join("\n");
+    if (t.status === "in_progress" && !live(t)) {
+      flag(1, "STALE CLAIM", "no live worker holds this task");
+      hint = hint || "orch reap   # then start the runner again: orch run --agent <agent>";
+    }
+    if (info.split) flag(2, "SPLIT?", `${info.handoffs.length} handoffs; consider splitting it`);
+    if (sev < 9) items.push({ t, sev, badges, reasons, hint, detail, blocks: waiting(t.id) });
+    if (t.status === "in_progress" && live(t)) {
+      const s = info.sessions.find(x => x.status === "running") || info.sessions[info.sessions.length - 1];
+      running.push({ t, s, claim: D.raw.claims[t.id] });
+    }
+  }
+  items.sort((a, b) => a.sev - b.sev || b.blocks - a.blocks || num(a.t.id) - num(b.t.id));
+  const flagged = new Set(items.map(i => i.t.id));
+  const ready = D.raw.ready.map(id => D.nodes.get(id)).filter(t => t && !flagged.has(t.id));
+  return { items, running, ready };
+}
+
+function ctxMeter(pct) {
+  const cfg = D.raw.settings || {}, thr = cfg.ctx_threshold || 60, hard = thr + (cfg.ctx_hard_margin || 15);
+  const cls = pct >= hard ? "m-bad" : pct >= thr ? "m-warn" : "m-ok";
+  return h("span", { class: "meter", title: `context ${pct}% (handoff requested at ${thr}%, hard limit ${hard}%)` },
+    h("i", { class: cls, style: `width:${Math.min(100, pct)}%` }));
+}
+
+function attnSection(key, title, count, rows, tone) {
+  S.attnAll ||= {};
+  const open = !!S.attnAll[key], shown = open ? rows : rows.slice(0, SECTION_LIMIT);
+  return h("section", { class: "attn" },
+    h("h3", {}, title, " ", h("span", { class: `chip ${tone || ""}` }, String(count))),
+    ...shown,
+    rows.length > SECTION_LIMIT ? h("p", {}, h("button", { onclick: () => { S.attnAll[key] = !open; render(); } },
+      open ? "Show fewer" : `Show all ${rows.length}`)) : null);
+}
+
+function attnRow(it) {
+  const t = it.t, g = D.groups.get(D.groupOf.get(t.id));
+  return h("div", { class: `row ${SEV_TONE[it.sev]}${S.sel === t.id ? " sel" : ""}`, onclick: () => select(t.id) },
+    h("div", {}, it.badges.map(b => h("span", { class: "badge" + (b === "SPLIT?" ? " t-warn" : "") }, b))),
+    h("div", { class: "main" }, h("strong", {}, t.id), " " + t.title, g && g.label !== t.title ? h("span", { class: "muted" }, ` · ${g.label}`) : null),
+    h("div", { class: "why" }, it.reasons.join(" · ") + (it.blocks ? ` · holds up ${it.blocks} task${it.blocks > 1 ? "s" : ""}` : "")),
+    it.detail ? h("pre", {}, it.detail) : null,
+    it.hint ? h("code", {}, it.hint) : null);
+}
+
+function renderAttention(box) {
+  const tasks = ofKind("task");
+  if (!tasks.length) { box.replaceChildren(h("p", { class: "empty" }, "No tasks yet - add some with `orch add`.")); return; }
+  const m = attentionModel(), count = {};
+  tasks.forEach(t => count[t.status] = (count[t.status] || 0) + 1);
+  const done = count.done || 0, ready = m.ready.length;
+  const waitingN = tasks.filter(t => t.status === "open").length - ready - m.items.filter(i => i.t.status === "open").length;
+  const stat = (n, label, tone) => h("div", { class: `stat ${tone}` }, h("b", {}, String(n)), h("span", {}, label));
+  const kids = [h("div", { class: "summary" },
+    stat(m.items.length, "need attention", m.items.length ? "t-bad" : "t-done"), stat(m.running.length, "running", "t-active"),
+    stat(ready, "ready to start", ready ? "t-active" : "t-open"), stat(Math.max(0, waitingN), "waiting on others", "t-open"),
+    stat(done, `done of ${tasks.length}`, "t-done")),
+    h("div", { class: "progress", title: `${done} of ${tasks.length} tasks done` }, h("i", { style: `width:${100 * done / tasks.length}%` }))];
+
+  if (m.items.length) kids.push(attnSection("need", "Needs attention", m.items.length, m.items.map(attnRow), "t-bad"));
+  else kids.push(h("p", { class: "ok" }, done === tasks.length ? "Everything is done." : "Nothing needs your attention right now."));
+
+  if (m.running.length) kids.push(attnSection("run", "Running now", m.running.length, m.running.map(r => {
+    const s = r.s, pct = s ? s.data.ctx_pct : null, since = s ? (s.data.started || s.created_at) : null;
+    return h("div", { class: `row t-active${S.sel === r.t.id ? " sel" : ""}`, onclick: () => select(r.t.id) },
+      h("div", { class: "main" }, h("strong", {}, r.t.id), " " + r.t.title),
+      h("div", { class: "why" }, s ? `${s.id} · ${s.data.agent || "agent"} · ${fmtDur(D.raw.generated - since)} so far` : "starting",
+        pct != null ? [" · context ", ctxMeter(pct), ` ${pct}%`] : null));
+  }), "t-active"));
+
+  if (ready) {
+    const idle = !m.running.length;
+    kids.push(attnSection("ready", "Ready to start", ready, m.ready.map(t => h("div", { class: `row t-open${S.sel === t.id ? " sel" : ""}`, onclick: () => select(t.id) },
+      h("div", { class: "main" }, h("strong", {}, t.id), " " + t.title))), "t-active"));
+    if (idle) kids.push(h("p", { class: "hintline" }, "Nothing is running. Start the runner: ", h("code", {}, "orch run --agent <agent> -j 2")));
+  }
+  box.replaceChildren(...kids.filter(Boolean));
 }
 
 // ---------------------------------------------------------------- tab 1: task DAG
@@ -892,7 +1020,7 @@ function renderPanel() {
   if (grp) { p.replaceChildren(...groupPanel(grp).flat().filter(Boolean)); return; }
   const n = S.sel && D.nodes.get(S.sel);
   if (!n) {
-    p.replaceChildren(h("p", { class: "muted" }, S.tab === "tasks"
+    p.replaceChildren(h("p", { class: "muted" }, S.tab === "attention" ? "Click an item to see its task." : S.tab === "tasks"
       ? "Click a group to open it, or a task to see its details. Double-click a task to open its graph."
       : "Click a node to see its details. Scroll to zoom, drag the background to pan."));
     return;
@@ -969,6 +1097,8 @@ function renderHeader() {
     r.ready.length <= 4 ? `ready: ${r.ready.join(", ")}` : `${r.ready.length} ready`));
   document.getElementById("chips").replaceChildren(...chips);
   document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === S.tab));
+  const need = attentionModel().items.length, ab = document.querySelector('#tabs button[data-tab="attention"]');
+  ab.replaceChildren("Attention", need ? h("span", { class: "tab-count" }, String(need)) : "");
   const live = document.getElementById("live");
   live.className = BOOT.live ? "on" : "";
   live.textContent = (BOOT.live ? "live · " : "snapshot · ") + new Date(r.generated * 1000).toLocaleTimeString();
@@ -976,6 +1106,11 @@ function renderHeader() {
 
 function renderToolbar() {
   const tb = document.getElementById("toolbar"), kids = [];
+  if (S.tab === "attention") {
+    kids.push(h("span", { class: "muted" }, "What needs a person, most blocking first. Click an item to see its task; use the tabs for the whole graph."));
+    tb.replaceChildren(...kids);
+    return;
+  }
   if (S.tab === "hood") {
     kids.push(h("label", {}, "Task ", h("select", { onchange: e => { S.focus = e.target.value; S.sel = S.focus; view().fit = true; saveHash(); render(); } },
       ofKind("task").map(t => h("option", { value: t.id, selected: t.id === S.focus ? "" : null }, `${t.id} — ${t.title.slice(0, 50)}`)))));
@@ -1016,7 +1151,9 @@ function renderToolbar() {
 
 function renderLegend() {
   const sw = (cls, text) => h("span", { class: cls }, h("i", { style: "" }), text);
-  const items = S.tab === "time"
+  const items = S.tab === "attention"
+    ? [["t-bad", "stuck, failing or stale"], ["t-warn", "split suggested"], ["t-active", "running or ready"], ["t-open", "waiting"], ["t-done", "done"]]
+    : S.tab === "time"
     ? [["t-done", "done"], ["t-active", "running"], ["t-warn", "handed off"], ["t-bad", "crashed"], ["t-warn", "◆ handoff"], ["t-attempt", "✕ failed attempt"],
        ["t-decision", "● decision"], ["t-commit", "▮ commit"]]
     : S.tab === "tasks"
@@ -1036,6 +1173,12 @@ function defs() {
 function render() {
   if (!D) return;
   renderHeader(); renderToolbar(); renderLegend();
+  const list = document.getElementById("list");
+  list.hidden = S.tab !== "attention";
+  if (S.tab === "attention") {
+    svg.style.display = "none"; document.getElementById("empty").hidden = true;
+    renderAttention(list); renderPanel(); return;
+  }
   vp = sv("g");
   svg.replaceChildren(defs(), vp);
   emptyMsg = ""; scrollMode = false; stickyLabels = null;
@@ -1053,7 +1196,7 @@ document.querySelectorAll("#tabs button").forEach(b => b.addEventListener("click
 // ---------------------------------------------------------------- data
 function setData(r) {
   const key = JSON.stringify({ n: r.nodes, e: r.edges, c: r.claims, y: r.ready });
-  if (key === rawKey && D) { D.raw.generated = r.generated; renderHeader(); return; }
+  if (key === rawKey && D) { D.raw.generated = r.generated; if (S.tab === "attention") render(); else renderHeader(); return; }
   rawKey = key; raw = r; D = index(r);
   if (S.sel && !D.nodes.has(S.sel) && !D.groups.has(S.sel)) S.sel = null;
   if (S.group && !D.groups.has(S.group)) S.group = null;

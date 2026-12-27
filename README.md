@@ -460,9 +460,14 @@ orch viz --serve --open        # live: follows a running `orch run`, refreshes e
 orch viz --serve --port 0      # pick a free port
 ```
 
-Three views, switchable at the top; the side panel shows the selected node in full (handoff text, decisions with
+Four views, switchable at the top; the side panel shows the selected node in full (handoff text, decisions with
 reasons, failed attempts, last verify output, commits, sessions):
 
+- **Attention** (the default) — what needs a person, most blocking first, plus a summary of the whole project. Each
+  item names the problem (`STUCK`, `VERIFY FAILED`, `MERGE CONFLICT`, `STALE CLAIM` for a task nobody is working on,
+  `SPLIT?`), says how many tasks wait behind it, shows the tail of the failing output and the command to fix it.
+  Below are the sessions running now with their context fill, and the tasks that are ready to start. A badge on
+  the tab counts the problems.
 - **Tasks** — small projects show the dependency DAG, left to right in execution order, with cards coloured by
   status and `READY`, `CLAIMED` and `SPLIT?` flags. Past about two dozen tasks the view switches to groups
   (see below) so that it stays readable: a **board** that sorts groups into *Needs attention*, *In progress*,
