@@ -431,6 +431,7 @@ class VizTests(Base):
     def test_snapshot_has_graph_ready_and_settings(self):
         self.assertEqual(self.snap["ready"], [self.a])
         self.assertEqual(self.snap["settings"]["ctx_threshold"], 60)
+        self.assertEqual(self.snap["settings"]["session_timeout"], 3600)
         kinds = {n["kind"] for n in self.snap["nodes"]}
         self.assertTrue({"task", "session", "handoff", "fact", "commit", "file"} <= kinds)
         json.dumps(self.snap)
@@ -490,6 +491,159 @@ class VizTests(Base):
         r = run("viz", "-o", str(out))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("orch graph", out.read_text())
+
+
+class VersionTests(unittest.TestCase):
+    def test_version_names_the_running_code(self):
+        from orch.cli import version_string
+        v = version_string()
+        self.assertTrue(v.startswith("cairn-harness 0."), v)
+        r = subprocess.run([sys.executable, "-m", "orch", "--version"], cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), v)
+        self.assertIn("checkout:", v)  # these tests run from a source checkout
+
+
+class GroupTests(Base):
+    def groups(self):
+        return viz.infer_groups(viz.snapshot(self.st, self.p))
+
+    def members(self):
+        return sorted(sorted(g["tasks"]) for g in self.groups())
+
+    def test_no_tasks_no_groups(self):
+        self.assertEqual(viz.infer_groups({"nodes": []}), [])
+
+    def test_feature_spans_directories(self):
+        # one feature worked across server, client and tests: no common directory, but shared files and names
+        a = self.st.add_task("record replays", files=["src/replay.ts", "src/world.ts", "test/replay.test.ts"])
+        b = self.st.add_task("replay viewer", files=["src/replay.ts", "public/replayPlayer.js", "public/replay.html"])
+        c = self.st.add_task("replay overlay", files=["public/replay.js", "public/replayPlayer.js"])
+        d = self.st.add_task("minimap", files=["public/minimap.js", "test/minimap.test.ts"])
+        e = self.st.add_task("minimap scale", files=["public/minimap.js"])
+        f = self.st.add_task("audio cues", files=["public/audio.js"])
+        by = {tuple(g["tasks"]): g for g in self.groups()}
+        self.assertEqual(set(by), {(a, b, c), (d, e)})
+        self.assertTrue(any("replay" in k for k in by[(a, b, c)]["keys"]), by[(a, b, c)]["keys"])
+        self.assertIn("replay", by[(a, b, c)]["label"])
+        self.assertEqual(by[(a, b, c)]["kind"], "feature")
+        self.assertTrue(by[(a, b, c)]["id"].startswith("feature:"))
+        self.assertNotIn(f, [t for g in by.values() for t in g["tasks"]])
+
+    def test_shared_directory_groups_a_module(self):
+        ids = [self.st.add_task(f"work {i}", files=[f"src/auth/m{i}.py", f"tests/auth/test_m{i}.py"]) for i in range(4)]
+        other = [self.st.add_task(f"misc {i}", files=[f"docs/page{i}.md"]) for i in range(2)]
+        by = [g for g in self.groups() if g["tasks"] == ids]
+        self.assertEqual(len(by), 1)
+        self.assertIn("src/auth/", by[0]["keys"])
+        self.assertTrue(all(o not in by[0]["tasks"] for o in other))  # the docs pages are a separate pair at most
+
+    def test_files_touched_by_everyone_do_not_merge_unrelated_tasks(self):
+        for name in ("alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta"):
+            self.st.add_task(f"build {name}", files=["public/app.js", "public/index.html", f"public/{name}.js"])
+        self.assertEqual(self.groups(), [])
+
+    def test_task_with_no_files_stays_ungrouped(self):
+        self.st.add_task("a", files=["src/x/a.py"])
+        self.st.add_task("b", files=["src/x/b.py"])
+        lone = self.st.add_task("nothing in common")
+        self.assertNotIn(lone, [t for g in self.groups() for t in g["tasks"]])
+
+    def test_subtasks_group_transitively_and_take_precedence(self):
+        root = self.st.add_task("big task", files=["src/auth/a.py"])
+        s1 = self.st.add_task("piece 1", parent=root, files=["src/auth/b.py"])
+        s2 = self.st.add_task("piece 2", parent=s1, files=["src/auth/c.py"])
+        self.st.add_task("solo", files=["src/auth/d.py"])
+        g = {x["id"]: x for x in self.groups()}
+        self.assertEqual(g[f"parent:{root}"]["tasks"], [root, s1, s2])
+        self.assertEqual(g[f"parent:{root}"]["label"], "big task")
+        self.assertEqual(sum(1 for x in g.values() for t in x["tasks"] if t == s1), 1)  # in exactly one group
+
+    def test_group_name_keeps_phrases_and_drops_duplicates(self):
+        self.st.add_task("Build first-person hands", files=["public/viewmodel.js"])
+        self.st.add_task("Add first-person gadget props", files=["public/viewmodel.js", "test/viewmodel.test.ts"])
+        self.st.add_task("Show replay viewer", files=["public/replayPlayer.js", "test/replayViewer.test.ts"])
+        self.st.add_task("Replay viewer polish", files=["public/replayPlayer.js"])
+        by = {g["label"]: g for g in self.groups()}
+        self.assertIn("first-person · viewmodel", by)      # a phrase stays whole instead of "first · person"
+        self.assertIn("replay-viewer", by)                  # not "replay-viewer · replay player"
+
+    def test_group_names_skip_layer_and_boilerplate_names(self):
+        ids = [self.st.add_task(f"ui work {i}", files=["public/index.html", "public/styles.css", f"public/feature{i}.js"])
+               for i in range(3)]
+        ids += [self.st.add_task(f"search part {i}", files=[f"src/search/part{i}.py"]) for i in range(3)]
+        labels = [g["label"] for g in self.groups()]
+        self.assertFalse(any(w in l for l in labels for w in ("index", "styles", "public")), labels)
+
+    def test_group_labels_are_unique(self):
+        for i in range(3):
+            self.st.add_task(f"cache a{i}", files=[f"src/cache/a{i}.py"])
+        for i in range(3):
+            self.st.add_task(f"cache b{i}", files=[f"lib/cache/b{i}.py"])
+        labels = [g["label"] for g in self.groups()]
+        self.assertEqual(len(labels), len(set(labels)), labels)
+
+    def test_named_group_wins_over_inference(self):
+        a = self.st.add_task("record replays", files=["src/replay.ts"], group="Client UI")
+        b = self.st.add_task("replay viewer", files=["src/replay.ts", "public/replayPlayer.js"])
+        c = self.st.add_task("replay overlay", files=["public/replayPlayer.js"])
+        g = {x["id"]: x for x in self.groups()}
+        self.assertEqual(g["label:client ui"]["tasks"], [a])           # one task is enough when you name it
+        self.assertEqual(g["label:client ui"]["kind"], "label")
+        self.assertEqual(g["label:client ui"]["label"], "Client UI")
+        self.assertTrue(all(a not in x["tasks"] for x in g.values() if x["kind"] != "label"))
+        self.assertTrue(any(x["tasks"] == [b, c] for x in g.values()))  # the rest is still inferred
+
+    def test_group_names_compare_ignoring_case_and_spacing(self):
+        a = self.st.add_task("a", group="client ui")
+        b = self.st.add_task("b", group="  Client   UI ")
+        g = self.groups()
+        self.assertEqual([(x["label"], x["tasks"]) for x in g], [("client ui", [a, b])])
+
+    def test_subtask_inherits_the_parents_named_group(self):
+        root = self.st.add_task("big", group="Billing")
+        inherit = self.st.add_task("piece", parent=root)
+        own = self.st.add_task("other piece", parent=root, group="Reports")
+        by = {x["label"]: x["tasks"] for x in self.groups()}
+        self.assertEqual(by["Billing"], [root, inherit])
+        self.assertEqual(by["Reports"], [own])
+
+    def test_orch_group_command_sets_and_clears(self):
+        ids = [self.st.add_task(f"t{i}") for i in range(3)]
+        env = dict(os.environ, ORCH_REPO=str(self.repo))
+        run = lambda *a: subprocess.run([sys.executable, "-m", "orch", *a], cwd=ROOT, env=env, capture_output=True, text=True)
+        r = run("group", "--name", "client UI", ids[0], ids[1])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual({x["label"]: x["tasks"] for x in self.groups()}, {"client UI": ids[:2]})
+        self.assertEqual(run("group", "--clear", ids[0]).returncode, 0)
+        self.assertEqual({x["label"]: x["tasks"] for x in self.groups()}, {"client UI": [ids[1]]})
+        self.assertEqual(run("group", "--clear", ids[1]).returncode, 0)
+        self.assertEqual(self.groups(), [])                              # nobody has the name any more
+        bad = run("group", "--name", "x", ids[2], "T99")                  # nothing changes when one id is unknown
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertEqual(self.st.node(ids[2])["data"]["group"], "")
+        self.assertNotEqual(run("group", ids[2]).returncode, 0)            # neither --name nor --clear
+
+    def test_add_command_accepts_group(self):
+        env = dict(os.environ, ORCH_REPO=str(self.repo))
+        r = subprocess.run([sys.executable, "-m", "orch", "add", "task", "--group", "Search"], cwd=ROOT, env=env,
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.st.node(r.stdout.strip())["data"]["group"], "Search")
+
+    def test_grouping_is_deterministic(self):
+        for i in range(6):
+            self.st.add_task(f"w{i}", files=[f"src/mod{i % 2}/f{i}.py"])
+        self.assertEqual(self.groups(), self.groups())
+
+    def test_snapshot_and_cli_expose_groups(self):
+        ids = [self.st.add_task(f"t{i}", files=[f"src/payments/m{i}.py"]) for i in range(3)]
+        self.assertEqual(viz.snapshot(self.st, self.p)["groups"][0]["tasks"], ids)
+        env = dict(os.environ, ORCH_REPO=str(self.repo))
+        r = subprocess.run([sys.executable, "-m", "orch", "groups"], cwd=ROOT, env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("src/payments/", r.stdout)
+        self.assertIn("3 tasks", r.stdout)
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import webbrowser
+from collections import Counter
 from pathlib import Path
 
 from . import brief, ctx, gitops, viz
@@ -59,7 +60,7 @@ def cmd_task_add(a):
     p, st = _open(a)
     try:
         tid = st.add_task(a.title, body=a.body or "", accept=a.accept or "", verify=a.verify or "",
-                          deps=_csv(a.deps), files=_csv(a.files))
+                          deps=_csv(a.deps), files=_csv(a.files), group=a.group or "")
     except KeyError as e:
         sys.exit(f"error: {e.args[0]}")
     print(tid)
@@ -71,7 +72,7 @@ def cmd_subtask(a):
     if not parent:
         sys.exit("subtask must be called from a worker session (ORCH_TASK) or with --task")
     tid = st.add_task(a.title, body=a.body or "", accept=a.accept or "", verify=a.verify or "",
-                      files=_csv(a.files), parent=parent)
+                      files=_csv(a.files), parent=parent, group=a.group or "")
     st.add_note("decision", parent, sid, f"split off subtask {tid}: {a.title}")
     print(f"{tid} (task {parent} now waits for it)")
 
@@ -259,6 +260,31 @@ def cmd_graph(a):
         print(text)
 
 
+def cmd_group(a):
+    p, st = _open(a)
+    if bool(a.name) == bool(a.clear):
+        sys.exit("give --name NAME to put the tasks in a group, or --clear to take them out of it")
+    unknown = [t for t in a.ids if not (st.node(t) and st.node(t)["kind"] == "task")]
+    if unknown:
+        sys.exit(f"error: unknown task {', '.join(unknown)}")
+    for tid in a.ids:
+        st.set_group(tid, "" if a.clear else a.name)
+    print(f"{' '.join(a.ids)}: " + ("group cleared" if a.clear else f"group {a.name.strip()!r}"))
+
+
+def cmd_groups(a):
+    p, st = _open(a)
+    snap = viz.snapshot(st, p)
+    status = {n["id"]: n["status"] for n in snap["nodes"]}
+    for g in snap["groups"]:
+        mix = ", ".join(f"{n} {s}" for s, n in sorted(Counter(status[t] for t in g["tasks"]).items()))
+        print(f"{g['label'][:46]:<48} {g['kind']:<6} {len(g['tasks']):>3} tasks  ({mix})  {' '.join(g['tasks'])}")
+    grouped = {t for g in snap["groups"] for t in g["tasks"]}
+    rest = [n["id"] for n in snap["nodes"] if n["kind"] == "task" and n["id"] not in grouped]
+    if rest:
+        print(f"ungrouped: {len(rest)} tasks ({' '.join(rest[:20])}{' ...' if len(rest) > 20 else ''})")
+
+
 def cmd_viz(a):
     p, st = _open(a)
     if a.serve:
@@ -279,8 +305,41 @@ def _head_or_none():
         return None
 
 
+def version_string():
+    """cairn-harness version plus where the running code comes from (branch and commit)."""
+    from . import __version__
+    origin = ""
+    try:
+        from importlib.metadata import distribution
+        raw = distribution("cairn-harness").read_text("direct_url.json")
+        info = json.loads(raw) if raw else {}
+        vcs = info.get("vcs_info") or {}
+        if vcs.get("commit_id"):
+            origin = f"{vcs.get('requested_revision') or 'default branch'} @ {vcs['commit_id'][:7]}"
+    except Exception:
+        pass
+    if not origin:
+        root = Path(__file__).resolve().parent.parent
+        if (root / ".git").exists():
+            sha = gitops.git(root, "rev-parse", "--short", "HEAD", check=False)
+            branch = gitops.git(root, "branch", "--show-current", check=False) or "detached"
+            dirty = " +local changes" if gitops.git(root, "status", "--porcelain", check=False) else ""
+            origin = f"checkout: {branch} @ {sha}{dirty}"
+    return f"cairn-harness {__version__}" + (f" ({origin})" if origin else "")
+
+
+class _Version(argparse.Action):
+    def __init__(self, option_strings, dest, **kw):
+        super().__init__(option_strings, dest, nargs=0, **kw)
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        print(version_string())
+        parser.exit()
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="orch", description=__doc__)
+    ap.add_argument("--version", action=_Version, help="show the version and which branch and commit it runs from")
     ap.add_argument("--repo", help="target git repo (default: cwd or $ORCH_REPO)")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -300,6 +359,7 @@ def main(argv=None):
     s.add_argument("--verify", help="shell command; exit 0 = task done")
     s.add_argument("--deps", help="comma-separated task ids")
     s.add_argument("--files", help="comma-separated files in scope")
+    s.add_argument("--group", help="name the feature area this task belongs to (default: inferred)")
     s.set_defaults(fn=cmd_task_add)
 
     s = sub.add_parser("subtask", help="(worker) split off a subtask the current task will wait for")
@@ -308,6 +368,7 @@ def main(argv=None):
     s.add_argument("--accept")
     s.add_argument("--verify")
     s.add_argument("--files")
+    s.add_argument("--group", help="group name (default: the parent's group)")
     s.add_argument("--task")
     s.set_defaults(fn=cmd_subtask)
 
@@ -380,6 +441,15 @@ def main(argv=None):
     s.add_argument("--format", choices=["mermaid", "dot"], default="mermaid")
     s.add_argument("-o", "--output", help="write to a file instead of stdout")
     s.set_defaults(fn=cmd_graph)
+
+    s = sub.add_parser("group", help="put existing tasks in a named group, or take them out of it")
+    s.add_argument("ids", nargs="+", metavar="TASK")
+    s.add_argument("--name", help="group name")
+    s.add_argument("--clear", action="store_true", help="remove the tasks from their named group")
+    s.set_defaults(fn=cmd_group)
+
+    sub.add_parser("groups", help="show how tasks are grouped (inferred from subtasks and file directories)"
+                   ).set_defaults(fn=cmd_groups)
 
     s = sub.add_parser("viz", help="interactive HTML view: task DAG, task graph, session timeline")
     s.add_argument("-o", "--output", help="HTML file to write (default: .orch/viz.html)")

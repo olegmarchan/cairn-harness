@@ -169,7 +169,9 @@ uv tool install git+https://github.com/olegmarchan/cairn-harness.git
 orch --help
 ```
 
-To upgrade, repeat the command with `--force`.
+To upgrade, repeat the command with `--force`. To try the unreleased development version, install the `develop`
+branch instead: `uv tool install --force --reinstall "git+https://github.com/olegmarchan/cairn-harness.git@develop"`
+(`orch --version` then shows the branch and commit).
 
 Or run it from a checkout, which is handy for development:
 
@@ -279,7 +281,8 @@ Each task must have an independently runnable acceptance check. A task definitio
 - `--accept` — observable acceptance criteria;
 - `--verify` — a non-interactive shell command whose exit code decides success;
 - `--files` — optional comma-separated scope hint;
-- `--deps` — optional comma-separated task IDs that must finish first.
+- `--deps` — optional comma-separated task IDs that must finish first;
+- `--group` — optional name of the feature area the task belongs to (see "Visualize the graph").
 
 Example:
 
@@ -457,18 +460,53 @@ orch viz --serve --open        # live: follows a running `orch run`, refreshes e
 orch viz --serve --port 0      # pick a free port
 ```
 
-Three views, switchable at the top; the side panel shows the selected node in full (handoff text, decisions with
+Four views, switchable at the top; the side panel shows the selected node in full (handoff text, decisions with
 reasons, failed attempts, last verify output, commits, sessions):
 
-- **Tasks** — the dependency DAG, left to right in execution order. Cards are coloured by status and carry
-  `READY`, `CLAIMED` and `SPLIT?` flags plus session/handoff counts and peak context fill.
-  Double-click a card to open its graph.
+- **Attention** (the default) — what needs a person, most blocking first, plus a summary of the whole project. Each
+  item names the problem (`STUCK`, `VERIFY FAILED`, `MERGE CONFLICT`, `STALE CLAIM` for a task nobody is working on,
+  `SPLIT?`), says how many tasks wait behind it, shows the tail of the failing output and the command to fix it.
+  Below are the sessions running now with their context fill, and the tasks that are ready to start. A badge on
+  the tab counts the problems.
+- **Tasks** — small projects show the dependency DAG, left to right in execution order, with cards coloured by
+  status and `READY`, `CLAIMED` and `SPLIT?` flags. Past about two dozen tasks the view switches to groups
+  (see below) so that it stays readable: a **board** that sorts groups into *Needs attention*, *In progress*,
+  *Ready to start*, *Waiting on dependencies* and *Completed*, with finished work rolled up into one card
+  (`Hide completed`). Hover a card to see what it waits for and what it unlocks. Click a group to open it: you
+  get its tasks as a flow, plus dimmed neighbours from other groups that you can click to jump there.
+  Double-click a task to open its graph. A `Layout` switch brings back the flow view for the whole project.
 - **Task graph** — one task and its direct neighbours (sessions, handoffs, decisions, attempts, facts, progress,
   commits, files). Toggle node kinds in the toolbar, drag nodes, scroll to zoom. Dotted edges are bookkeeping
   (`by`, `about`, `touches`, `scope`); hover an edge for its meaning.
-- **Timeline** — one lane per task, one bar per session. The strip under a bar is peak context fill against the
-  handoff threshold (green / amber above the threshold / red above the hard limit). Diamonds are handoffs, crosses
-  are failed attempts, dots are decisions, ticks are commits. Idle gaps longer than 15 minutes are collapsed.
+- **Timeline** — one row per worker slot, so the number of rows is the peak parallelism and the view stays small
+  however many tasks there are. Each bar is a session (labelled with its task); sessions that overlap in time
+  land on different rows, and each row shows how busy its slot was. The strip under a bar is peak context fill
+  against the handoff threshold (green, amber above the threshold, red above the hard limit). Diamonds are
+  handoffs, crosses are failed attempts, dots are decisions, ticks are commits. Selecting a task, session or
+  group highlights its sessions. Idle gaps longer than 15 minutes are collapsed. Scroll to move, Ctrl+scroll (or
+  the + and - buttons) to zoom the time axis; the initial zoom makes a typical session readable and starts at
+  the latest activity.
+
+Groups are inferred from what the graph already records, so nothing has to be labelled by hand. A task and the
+subtasks split off from it form a group. The remaining tasks are clustered by what they work on: the files they
+touch (an exact shared file counts most), their directories, and the words in file names and titles. That finds
+features that cut across layers (a replay viewer that touches `src/replay.ts` and `public/replayPlayer.js`) as
+well as modules that live in one directory. Files that almost every task touches (`app.js`, `index.html`) are
+ignored, and test files only contribute their names. A group is named after what its tasks share: a file name, a phrase from the titles (`first-person`) or a module
+directory, skipping layer and boilerplate names such as `index`, `styles` or `server`; hover a card for the full list.
+`orch groups` prints the result, which is also how to check why a task landed where it did; tasks with nothing in
+common with the others stay ungrouped.
+
+When the inference is weak, name the group yourself. A name always wins over what is inferred:
+
+```bash
+orch add "Show the alarm level in the HUD" --group "client UI" ...   # when creating a task
+orch group --name "client UI" T14 T15 T18 T19                        # for tasks that already exist
+orch group --clear T15                                               # back to the inferred group
+```
+
+Names are compared ignoring case and spacing, and a subtask stays in its parent's named group unless it is given
+its own with `orch subtask --group`.
 
 Text exports for docs and other tools:
 

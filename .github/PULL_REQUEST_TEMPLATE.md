@@ -1,3 +1,5 @@
+<!-- Pull requests target the `develop` branch. -->
+
 ## What and why
 
 <!-- What does this change, and why is it needed? Link the issue if there is one. -->
