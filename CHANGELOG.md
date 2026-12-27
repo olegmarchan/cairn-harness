@@ -13,6 +13,9 @@ All notable changes to this project are documented here. The format follows
 - `orch viz` Tasks view for large projects: a status board of groups (needs attention, in progress, ready,
   waiting, completed) with finished work rolled up, and a drill-down into a group with its neighbouring tasks.
 
+- `orch --version` reports the version and the branch and commit the code runs from, and
+  `scripts/deploy-dev.sh` installs the `develop` branch with uv (see CONTRIBUTING.md).
+
 ### Changed
 
 - The header lists the number of ready tasks instead of every id once there are more than four.

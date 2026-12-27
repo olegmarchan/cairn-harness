@@ -169,7 +169,9 @@ uv tool install git+https://github.com/olegmarchan/cairn-harness.git
 orch --help
 ```
 
-To upgrade, repeat the command with `--force`.
+To upgrade, repeat the command with `--force`. To try the unreleased development version, install the `develop`
+branch instead: `uv tool install --force --reinstall "git+https://github.com/olegmarchan/cairn-harness.git@develop"`
+(`orch --version` then shows the branch and commit).
 
 Or run it from a checkout, which is handy for development:
 

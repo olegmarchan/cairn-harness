@@ -4,13 +4,19 @@ Thanks for your interest. cairn-harness is a small prototype, so the process is 
 
 ## Workflow
 
-`main` is protected: nobody pushes to it directly. All changes arrive through pull requests from a fork.
+Two long-lived branches:
+
+- `develop` is where work lands. Pull requests target it.
+- `main` is the released state. It is protected and only changes when `develop` is merged into it for a release
+  (tagged `vX.Y.Z`, with the changelog updated).
+
+All changes arrive through pull requests from a fork.
 
 1. Fork the repository and clone your fork.
-2. Create a branch from `main`: `git switch -c fix/short-description`.
+2. Create a branch from `develop`: `git switch -c fix/short-description develop`.
 3. Make the change and add or update tests.
 4. Run the tests (see below) and make sure they pass.
-5. Push the branch to your fork and open a pull request against `main`.
+5. Push the branch to your fork and open a pull request against `develop`.
 
 For anything larger than a small fix, please open an issue first so we can agree on the approach before you
 spend time on it.
@@ -26,6 +32,19 @@ python3 -m unittest discover -s tests
 ```
 
 The suite uses a fake agent (`tests/fake_agent.py`), so it needs no network access and no agent CLI.
+
+## Trying the development version
+
+To run the code from `develop` instead of the released version, install it with `uv`:
+
+```bash
+uv tool install --force --reinstall "git+https://github.com/olegmarchan/cairn-harness.git@develop"
+orch --version        # shows the branch and commit, for example: develop @ 1a2b3c4
+```
+
+Maintainers can use `scripts/deploy-dev.sh`: with no argument it installs the local `develop` branch (so unpushed
+commits work too), `--remote` installs it from GitHub, `--editable` installs the checkout so edits apply
+immediately, and `--main` goes back to the released version. Repeat the command after new commits to update.
 
 ## Guidelines
 

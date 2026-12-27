@@ -19,7 +19,7 @@ report() {
   local installed
   installed="$(uv tool dir --bin)/orch"
   echo "Installed: $installed"
-  "$installed" --version
+  "$installed" --version 2>/dev/null || echo "(this build predates 'orch --version')"
   if [ "$(command -v orch || true)" != "$installed" ]; then
     echo "warning: 'orch' on your PATH resolves to '$(command -v orch || echo nothing)', not to the file above." >&2
     echo "         Put $(uv tool dir --bin) first on PATH or remove the other one." >&2
