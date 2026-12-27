@@ -100,6 +100,13 @@ svg text.sub { fill: var(--muted); font-size: 11px; }
 svg text.tag { font-size: 10px; font-weight: 600; fill: var(--c); }
 svg .edge { fill: none; stroke: var(--line); stroke-width: 1.5; }
 svg .edge.hot { stroke: var(--accent); stroke-width: 2; }
+svg .elabel { fill: var(--muted); font-size: 10px; }
+svg text.sect { fill: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: .08em; }
+svg .pile { fill: var(--b); stroke: var(--c); stroke-width: 1.5; opacity: .45; }
+svg .track { fill: var(--line); opacity: .7; }
+svg .seg-done { fill: var(--done); } svg .seg-active { fill: var(--active); } svg .seg-bad { fill: var(--bad); }
+svg .ghost .shape { stroke-dasharray: 4 3; opacity: .65; }
+svg .ghost text { opacity: .75; }
 svg .edge.weak { stroke-width: 1; stroke-dasharray: 3 4; opacity: .8; }
 svg .edge.dep { stroke: var(--muted); stroke-width: 2; }
 svg .edge.hot.weak { opacity: 1; }
@@ -146,7 +153,7 @@ const ALL_KINDS = ["task", "session", "handoff", "decision", "attempt", "fact", 
 // ---------------------------------------------------------------- state
 let D = null;                                  // indexed snapshot
 const S = { tab: "tasks", sel: null, focus: null, kinds: new Set(ALL_KINDS.filter(k => k !== "file")),
-            pos: {}, view: {} };
+            pos: {}, view: {}, group: null, grouping: null, hideDone: null, layout: null };
 let raw = null, rawKey = "";
 
 // ---------------------------------------------------------------- helpers
@@ -205,6 +212,9 @@ function tone(n) {
 function index(r) {
   const d = { raw: r, nodes: new Map(), out: new Map(), inn: new Map() };
   const push = (m, k, e) => { if (!m.has(k)) m.set(k, []); m.get(k).push(e); };
+  d.groups = new Map((r.groups || []).map(g => [g.id, g]));
+  d.groupOf = new Map();
+  (r.groups || []).forEach(g => g.tasks.forEach(t => d.groupOf.set(t, g.id)));
   r.nodes.forEach(n => d.nodes.set(n.id, n));
   r.edges.forEach(e => { push(d.out, e.src, e); push(d.inn, e.dst, e); });
   return d;
@@ -232,13 +242,17 @@ function sessionEnd(s) {
 
 // ---------------------------------------------------------------- pan / zoom
 const svg = document.getElementById("svg");
-let vp = null, emptyMsg = "";
+let vp = null, emptyMsg = "", boardActive = false;
 const empty = m => { emptyMsg = m; };
 const view = () => (S.view[S.tab] ||= { x: 0, y: 0, k: 1, fit: true });
 function applyView() { const v = view(); vp.setAttribute("transform", `translate(${v.x} ${v.y}) scale(${v.k})`); }
 function fitView() {
   const v = view(), r = svg.getBoundingClientRect(), bb = vp.getBBox();
   if (!bb.width || !bb.height) return;
+  if (boardActive) {
+    v.k = Math.min(1, (r.width - 48) / bb.width); v.x = 24 - bb.x * v.k; v.y = 20 - bb.y * v.k;
+    v.fit = false; applyView(); return;
+  }
   v.k = Math.min((r.width - 48) / bb.width, (r.height - 48) / bb.height, S.tab === "time" ? 2.5 : 1.4);
   v.x = (r.width - bb.width * v.k) / 2 - bb.x * v.k;
   v.y = (r.height - bb.height * v.k) / 2 - bb.y * v.k;
@@ -247,6 +261,7 @@ function fitView() {
 svg.addEventListener("wheel", e => {
   e.preventDefault();
   const v = view(), r = svg.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+  if (boardActive && !e.ctrlKey && !e.metaKey) { v.x -= e.deltaX; v.y -= e.deltaY; applyView(); return; }
   const k = Math.min(5, Math.max(0.15, v.k * Math.exp(-e.deltaY * 0.0015)));
   v.x = mx - (mx - v.x) * (k / v.k); v.y = my - (my - v.y) * (k / v.k); v.k = k; applyView();
 }, { passive: false });
@@ -273,78 +288,279 @@ function saveHash() {
   const q = new URLSearchParams({ tab: S.tab });
   if (S.sel) q.set("sel", S.sel);
   if (S.focus) q.set("focus", S.focus);
+  if (S.group) q.set("g", S.group);
   try { history.replaceState(null, "", "#" + q); } catch (e) {}
 }
 function loadHash() {
   const q = new URLSearchParams(location.hash.slice(1));
   if (["tasks", "hood", "time"].includes(q.get("tab"))) S.tab = q.get("tab");
-  S.sel = q.get("sel"); S.focus = q.get("focus");
+  S.sel = q.get("sel"); S.focus = q.get("focus"); S.group = q.get("g");
 }
 
 // ---------------------------------------------------------------- tab 1: task DAG
-const CARD = { w: 236, h: 84, gx: 84, gy: 26 };
+const CARD = { w: 236, h: 84, gx: 84, gy: 26 }, GROUP_CARD = { w: 236, h: 122 }, GROUP_AUTO = 24;
 
-function renderTasks() {
-  const tasks = ofKind("task");
-  if (!tasks.length) { empty("No tasks yet — add some with `orch add`."); return; }
-  const dep = new Map(tasks.map(t => [t.id, to(t.id, "depends_on").map(x => x.id)]));
+function groupsOn(tasks) {
+  if (!D.groups.size) return false;
+  return S.grouping == null ? tasks.length > GROUP_AUTO : S.grouping;
+}
+const hideDoneOn = tasks => S.hideDone == null ? tasks.length > GROUP_AUTO : S.hideDone;
+
+function groupStats(g) {
+  const st = { n: g.tasks.length, done: 0, in_progress: 0, open: 0, stuck: 0, ready: 0, split: 0, sessions: 0, handoffs: 0, ctx: 0 };
+  for (const id of g.tasks) {
+    const t = D.nodes.get(id);
+    if (!t) continue;
+    st[t.status] = (st[t.status] || 0) + 1;
+    const i = taskInfo(t);
+    if (i.ready) st.ready++;
+    if (i.split) st.split++;
+    st.sessions += i.sessions.length; st.handoffs += i.handoffs.length; st.ctx = Math.max(st.ctx, i.ctx);
+  }
+  st.finished = st.done === st.n;
+  return st;
+}
+
+function openGroup(id) {
+  S.group = id; S.sel = id; view().fit = true; saveHash(); render();
+}
+function closeGroup() {
+  S.sel = S.group; S.group = null; view().fit = true; saveHash(); render();
+}
+
+// Layered left-to-right layout. nodes: [{id, w, h}], edges: [[prerequisite, dependent, count]].
+function layered(nodes, edges) {
+  const preds = new Map(nodes.map(n => [n.id, []]));
+  for (const [a, b] of edges) if (a !== b && preds.has(a) && preds.has(b)) preds.get(b).push(a);
   const layer = new Map();
   const lv = (id, stack = new Set()) => {
     if (layer.has(id)) return layer.get(id);
     if (stack.has(id)) return 0;
     stack.add(id);
     let l = 0;
-    for (const d of dep.get(id) || []) l = Math.max(l, lv(d, stack) + 1);
+    for (const d of preds.get(id)) l = Math.max(l, lv(d, stack) + 1);
     stack.delete(id); layer.set(id, l); return l;
   };
-  tasks.forEach(t => lv(t.id));
+  nodes.forEach(n => lv(n.id));
   const cols = [];
-  tasks.forEach(t => (cols[layer.get(t.id)] ||= []).push(t));
+  nodes.forEach(n => (cols[layer.get(n.id)] ||= []).push(n));
+  for (let c = 0; c < cols.length; c++) cols[c] ||= [];
   const order = new Map();
-  cols[0].forEach((t, i) => order.set(t.id, i));
+  cols[0].forEach((n, i) => order.set(n.id, i));
   for (let c = 1; c < cols.length; c++) {
-    const bary = t => { const ds = dep.get(t.id).map(d => order.get(d)).filter(x => x != null);
+    const bary = n => { const ds = preds.get(n.id).map(d => order.get(d)).filter(x => x != null);
                         return ds.length ? ds.reduce((a, b) => a + b, 0) / ds.length : 0; };
     cols[c].sort((a, b) => bary(a) - bary(b));
-    cols[c].forEach((t, i) => order.set(t.id, i));
+    cols[c].forEach((n, i) => order.set(n.id, i));
   }
-  const rows = Math.max(...cols.map(c => c.length)), pos = new Map();
-  cols.forEach((col, c) => col.forEach((t, i) => pos.set(t.id, {
-    x: c * (CARD.w + CARD.gx), y: i * (CARD.h + CARD.gy) + (rows - col.length) * (CARD.h + CARD.gy) / 2 })));
+  const colH = cols.map(c => c.reduce((s, n) => s + n.h, 0) + Math.max(0, c.length - 1) * CARD.gy);
+  const H = Math.max(...colH), pos = new Map();
+  let x = 0;
+  cols.forEach((c, i) => {
+    let y = (H - colH[i]) / 2;
+    for (const n of c) { pos.set(n.id, { x, y, w: n.w, h: n.h }); y += n.h + CARD.gy; }
+    x += Math.max(0, ...c.map(n => n.w)) + CARD.gx;
+  });
+  return pos;
+}
 
-  const edges = sv("g"), nodes = sv("g");
-  vp.append(edges, nodes);
-  for (const t of tasks) for (const d of dep.get(t.id)) {
-    const a = pos.get(d), b = pos.get(t.id);
-    if (!a || !b) continue;
-    const x1 = a.x + CARD.w, y1 = a.y + CARD.h / 2, x2 = b.x, y2 = b.y + CARD.h / 2, dx = Math.max(30, (x2 - x1) / 2);
-    const hot = S.sel === t.id || S.sel === d;
-    edges.append(sv("path", { class: "edge" + (hot ? " hot" : ""), "marker-end": hot ? "url(#arrow-hot)" : "url(#arrow)",
+function drawEdges(g, edges, pos, isHot) {
+  for (const [a, b, n] of edges) {
+    const p = pos.get(a), q = pos.get(b);
+    if (!p || !q) continue;
+    const x1 = p.x + p.w, y1 = p.y + p.h / 2, x2 = q.x, y2 = q.y + q.h / 2, dx = Math.max(30, (x2 - x1) / 2), hot = isHot(a, b);
+    g.append(sv("path", { class: "edge" + (hot ? " hot" : ""), "marker-end": hot ? "url(#arrow-hot)" : "url(#arrow)",
       d: `M${x1} ${y1} C${x1 + dx} ${y1} ${x2 - dx} ${y2} ${x2} ${y2}` }));
+    if (n > 1) g.append(sv("text", { class: "elabel", x: (x1 + x2) / 2, y: (y1 + y2) / 2 - 4, "text-anchor": "middle" }, String(n)));
   }
+}
+
+function pills(g, items, right, y) {
+  let fx = right;
+  for (const [on, label, cls] of items) {
+    if (!on) continue;
+    const w = label.length * 6.4 + 10; fx -= w;
+    g.append(sv("g", { class: cls }, sv("rect", { class: "shape", x: fx, y, width: w, height: 16, rx: 8 }),
+      sv("text", { class: "tag", x: fx + w / 2, y: y + 11.5, "text-anchor": "middle" }, label)));
+    fx -= 4;
+  }
+}
+
+function taskCard(t, p, ev = {}, ghost = false) {
+  const info = taskInfo(t), parent = t.data.parent;
+  const g = sv("g", { class: `node ${tone(t)}${S.sel === t.id ? " sel" : ""}${ghost ? " ghost" : ""}`, "data-id": t.id,
+    transform: `translate(${p.x} ${p.y})`, ...ev },
+    sv("title", {}, `${t.id} ${t.title}\n${t.status}`),
+    sv("rect", { class: "shape", width: CARD.w, height: CARD.h, rx: 10 }),
+    sv("text", { class: "id", x: 12, y: 21 }, t.id),
+    sv("text", { class: "tag", x: CARD.w - 12, y: 21, "text-anchor": "end" }, t.status.toUpperCase()));
+  wrap(t.title, CARD.w - 24, font(12), 2).forEach((l, i) => g.append(sv("text", { x: 12, y: 40 + i * 15 }, l)));
+  const gl = D.groups.get(D.groupOf.get(t.id))?.label;
+  const meta = ghost ? [gl ? `in ${gl}` : "outside this group"] : [`${info.sessions.length} sess`, `${info.handoffs.length} handoff`];
+  if (!ghost && info.ctx) meta.push(`ctx ${info.ctx}%`);
+  if (!ghost && parent) meta.unshift(`↳ ${parent}`);
+  g.append(sv("text", { class: "sub", x: 12, y: CARD.h - 10 }, fit(meta.join(" · "), ghost ? CARD.w - 24 : 130, font(11))));
+  if (!ghost) pills(g, [[info.ready, "READY", "t-active"], [info.split, "SPLIT?", "t-warn"], [info.claim, "CLAIMED", "t-active"]],
+    CARD.w - 12, CARD.h - 24);
+  return g;
+}
+
+function groupCard(n, p, ev = {}) {
+  const { g, st } = n, W = GROUP_CARD.w, Hh = GROUP_CARD.h;
+  const cls = st.stuck ? "t-bad" : st.in_progress ? "t-active" : st.finished ? "t-done" : "t-open";
+  const el = sv("g", { class: `node ${cls}${S.sel === g.id ? " sel" : ""}`, "data-id": g.id,
+    transform: `translate(${p.x} ${p.y})`, onclick: () => openGroup(g.id), ...ev },
+    sv("title", {}, `${g.label}\n${st.n} tasks, ${st.done} done\nClick to open`),
+    sv("rect", { class: "pile", x: 9, y: -6, width: W - 18, height: Hh, rx: 10 }),
+    sv("rect", { class: "shape", width: W, height: Hh, rx: 10 }),
+    sv("text", { class: "tag", x: 12, y: 19 }, g.kind === "parent" ? "SUBTASKS" : "FOLDER"),
+    sv("text", { class: "tag", x: W - 12, y: 19, "text-anchor": "end" }, `${st.n} TASKS`));
+  wrap(g.label, W - 24, font(13, 600), 2).forEach((l, i) => el.append(sv("text", { class: "id", x: 12, y: 40 + i * 16 }, l)));
+  const bw = W - 24, by = 68;
+  el.append(sv("rect", { class: "track", x: 12, y: by, width: bw, height: 8, rx: 4 }));
+  let x = 12;
+  for (const [k, c] of [[st.done, "seg-done"], [st.in_progress, "seg-active"], [st.stuck, "seg-bad"]]) {
+    if (!k) continue;
+    const w = bw * k / st.n; el.append(sv("rect", { class: c, x, y: by, width: w, height: 8, rx: 2 })); x += w;
+  }
+  const meta = [`${st.done}/${st.n} done`, `${st.sessions} sess`];
+  if (st.ctx) meta.push(`ctx ${st.ctx}%`);
+  el.append(sv("text", { class: "sub", x: 12, y: Hh - 10 }, fit(meta.join(" · "), W - 24, font(11))));
+  pills(el, [[st.stuck, `${st.stuck} STUCK`, "t-bad"], [st.ready, `${st.ready} READY`, "t-active"], [st.split, `${st.split} SPLIT?`, "t-warn"]],
+    W - 12, by + 14);
+  return el;
+}
+
+function rollupCard(n, p, ev = {}) {
+  return sv("g", { class: "node t-done", "data-id": "rollup", transform: `translate(${p.x} ${p.y})`,
+    onclick: () => { S.hideDone = false; view().fit = true; render(); }, ...ev },
+    sv("title", {}, "Completed work is hidden. Click to show it."),
+    sv("rect", { class: "shape", width: CARD.w, height: CARD.h, rx: 10, "stroke-dasharray": "5 4" }),
+    sv("text", { class: "id", x: 12, y: 34, style: "font-size:15px" }, `✓ ${n.n} tasks done`),
+    sv("text", { class: "sub", x: 12, y: 56 }, n.groups ? `including ${n.groups} finished group${n.groups > 1 ? "s" : ""}` : "hidden"),
+    sv("text", { class: "sub", x: 12, y: 72 }, "click to show"));
+}
+
+// Super-nodes for the overview: one per group, one per ungrouped task, plus a roll-up of finished work.
+function overviewModel(tasks, grouped, hideDone) {
+  const nodes = [], sup = new Map();
+  let hidden = 0; const hiddenGroups = new Set();
   for (const t of tasks) {
-    const p = pos.get(t.id), info = taskInfo(t), parent = t.data.parent;
-    const g = sv("g", { class: `node ${tone(t)}${S.sel === t.id ? " sel" : ""}`, "data-id": t.id,
-      transform: `translate(${p.x} ${p.y})`, onclick: () => select(t.id), ondblclick: () => select(t.id, { tab: "hood" }) },
-      sv("title", {}, `${t.id} ${t.title}\n${t.status}`),
-      sv("rect", { class: "shape", width: CARD.w, height: CARD.h, rx: 10 }),
-      sv("text", { class: "id", x: 12, y: 21 }, t.id),
-      sv("text", { class: "tag", x: CARD.w - 12, y: 21, "text-anchor": "end" }, t.status.toUpperCase()));
-    wrap(t.title, CARD.w - 24, font(12), 2).forEach((l, i) => g.append(sv("text", { x: 12, y: 40 + i * 15 }, l)));
-    const meta = [`${info.sessions.length} sess`, `${info.handoffs.length} handoff`];
-    if (info.ctx) meta.push(`ctx ${info.ctx}%`);
-    if (parent) meta.unshift(`↳ ${parent}`);
-    g.append(sv("text", { class: "sub", x: 12, y: CARD.h - 10 }, meta.join(" · ")));
-    let fx = CARD.w - 12;
-    for (const [on, label, cls] of [[info.ready, "READY", "t-active"], [info.split, "SPLIT?", "t-warn"],
-                                    [info.claim, "CLAIMED", "t-active"]]) {
-      if (!on) continue;
-      const w = label.length * 6.4 + 10; fx -= w;
-      g.append(sv("g", { class: cls }, sv("rect", { class: "shape", x: fx, y: CARD.h - 24, width: w, height: 16, rx: 8 }),
-        sv("text", { class: "tag", x: fx + w / 2, y: CARD.h - 12.5, "text-anchor": "middle" }, label)));
-      fx -= 4;
+    if (sup.has(t.id)) continue;
+    const gid = grouped ? D.groupOf.get(t.id) : null;
+    if (gid) {
+      const g = D.groups.get(gid), st = groupStats(g);
+      if (hideDone && st.finished) { g.tasks.forEach(x => sup.set(x, "rollup")); hidden += g.tasks.length; hiddenGroups.add(gid); continue; }
+      g.tasks.forEach(x => sup.set(x, gid));
+      nodes.push({ id: gid, kind: "group", g, st, w: GROUP_CARD.w, h: GROUP_CARD.h });
+    } else if (hideDone && t.status === "done") {
+      sup.set(t.id, "rollup"); hidden++;
+    } else {
+      sup.set(t.id, t.id);
+      nodes.push({ id: t.id, kind: "task", t, w: CARD.w, h: CARD.h });
     }
-    nodes.append(g);
+  }
+  if (hidden) nodes.unshift({ id: "rollup", kind: "rollup", n: hidden, groups: hiddenGroups.size, w: CARD.w, h: CARD.h });
+  const agg = new Map();
+  for (const t of tasks) for (const d of to(t.id, "depends_on")) {
+    const a = sup.get(d.id), b = sup.get(t.id);
+    if (!a || !b || a === b || a === "rollup" || b === "rollup") continue;
+    const k = a + "\u0000" + b;
+    agg.set(k, (agg.get(k) || 0) + 1);
+  }
+  return { nodes, edges: [...agg].map(([k, n]) => [...k.split("\u0000"), n]) };
+}
+
+function renderTasks() {
+  const tasks = ofKind("task");
+  if (!tasks.length) { empty("No tasks yet — add some with `orch add`."); return; }
+  if (S.group && D.groups.has(S.group)) return renderGroupDrill();
+  const m = overviewModel(tasks, groupsOn(tasks), hideDoneOn(tasks));
+  if ((S.layout || (m.nodes.length > BOARD_AUTO ? "board" : "flow")) === "board") return renderBoard(m);
+  const pos = layered(m.nodes, m.edges);
+  const gE = sv("g"), gN = sv("g");
+  vp.append(gE, gN);
+  drawEdges(gE, m.edges, pos, (a, b) => a === S.sel || b === S.sel);
+  for (const n of m.nodes) {
+    const p = pos.get(n.id);
+    gN.append(n.kind === "group" ? groupCard(n, p) : n.kind === "rollup" ? rollupCard(n, p)
+      : taskCard(n.t, p, { onclick: () => select(n.id), ondblclick: () => select(n.id, { tab: "hood" }) }));
+  }
+}
+
+// Board: cards sorted into columns of attention (what needs a human first), laid out as a scrolling grid.
+const BOARD_AUTO = 12, BUCKETS = ["Needs attention", "In progress", "Ready to start", "Waiting on dependencies", "Completed"];
+function bucket(n) {
+  if (n.kind === "rollup") return 4;
+  if (n.kind === "task") {
+    const i = taskInfo(n.t);
+    if (n.t.status === "stuck" || i.split) return 0;
+    if (n.t.status === "in_progress" || i.claim) return 1;
+    if (i.ready) return 2;
+    return n.t.status === "done" ? 4 : 3;
+  }
+  const st = n.st;
+  if (st.stuck || st.split) return 0;
+  if (st.in_progress) return 1;
+  if (st.ready) return 2;
+  return st.finished ? 4 : 3;
+}
+
+function renderBoard(m) {
+  boardActive = true;
+  const avail = Math.max(CARD.w, svg.getBoundingClientRect().width - 48), gap = 24, rowH = GROUP_CARD.h + 36;
+  const cols = Math.max(1, Math.floor((avail + gap) / (CARD.w + gap)));
+  const pos = new Map(), heads = [];
+  let y = 0;
+  BUCKETS.forEach((label, b) => {
+    const items = m.nodes.filter(n => bucket(n) === b);
+    if (!items.length) return;
+    heads.push({ label, count: items.length, y });
+    y += 26;
+    items.forEach((n, i) => pos.set(n.id, { x: (i % cols) * (CARD.w + gap), y: y + Math.floor(i / cols) * rowH, w: n.w, h: n.h }));
+    y += Math.ceil(items.length / cols) * rowH + 8;
+  });
+  const gH = sv("g"), gE = sv("g"), gN = sv("g");
+  vp.append(gH, gE, gN);
+  for (const hd of heads) gH.append(sv("text", { class: "sect", x: 0, y: hd.y + 12 }, `${hd.label.toUpperCase()} · ${hd.count}`));
+  const show = id => {
+    gE.replaceChildren();
+    for (const [a, b, n] of m.edges) {
+      if (a !== id && b !== id) continue;
+      const p = pos.get(a), q = pos.get(b);
+      if (!p || !q) continue;
+      const ca = { x: p.x + p.w / 2, y: p.y + p.h / 2 }, cb = { x: q.x + q.w / 2, y: q.y + q.h / 2 };
+      const s1 = boxEdge(ca, cb, [p.w, p.h]), s2 = boxEdge(cb, ca, [q.w, q.h]);
+      gE.append(sv("line", { class: "edge hot", x1: s1.x, y1: s1.y, x2: s2.x, y2: s2.y, "marker-end": "url(#arrow-hot)" }));
+      if (n > 1) gE.append(sv("text", { class: "elabel", x: (s1.x + s2.x) / 2, y: (s1.y + s2.y) / 2 - 4, "text-anchor": "middle" }, String(n)));
+    }
+  };
+  for (const n of m.nodes) {
+    const p = pos.get(n.id), ev = { onmouseenter: () => show(n.id), onmouseleave: () => show(S.sel) };
+    gN.append(n.kind === "group" ? groupCard(n, p, ev) : n.kind === "rollup" ? rollupCard(n, p, ev)
+      : taskCard(n.t, p, { onclick: () => select(n.id), ondblclick: () => select(n.id, { tab: "hood" }), ...ev }));
+  }
+  show(S.sel);
+}
+
+// Inside one group: its tasks, plus the tasks outside it that they depend on or unlock (dimmed; click to jump there).
+function renderGroupDrill() {
+  const g = D.groups.get(S.group), members = new Set(g.tasks), ghosts = new Set(), seen = new Map();
+  const add = (a, b) => seen.set(a + "\u0000" + b, [a, b, 1]);
+  for (const id of g.tasks) {
+    for (const d of to(id, "depends_on")) { if (!members.has(d.id)) ghosts.add(d.id); add(d.id, id); }
+    for (const u of from(id, "depends_on", "task")) { if (!members.has(u.id)) ghosts.add(u.id); add(id, u.id); }
+  }
+  const ids = [...g.tasks, ...ghosts], edges = [...seen.values()];
+  const pos = layered(ids.map(id => ({ id, w: CARD.w, h: CARD.h })), edges);
+  const gE = sv("g"), gN = sv("g");
+  vp.append(gE, gN);
+  drawEdges(gE, edges, pos, (a, b) => a === S.sel || b === S.sel);
+  for (const id of ids) {
+    const t = D.nodes.get(id), p = pos.get(id);
+    if (!t) continue;
+    if (members.has(id)) gN.append(taskCard(t, p, { onclick: () => select(id), ondblclick: () => select(id, { tab: "hood" }) }));
+    else gN.append(taskCard(t, p, { onclick: () => { const gid = D.groupOf.get(id); gid ? openGroup(gid) : select(id); } }, true));
   }
 }
 
@@ -571,18 +787,47 @@ const list = (items, f) => items.length ? h("ul", {}, items.map(x => h("li", {},
 const sec = (title, ...kids) => [h("h3", {}, title), ...kids];
 const kv = (k, v) => v == null || v === "" ? null : h("p", {}, h("span", { class: "muted" }, k + ": "), v);
 
+// What a group waits for and what it unlocks, as links to the neighbouring groups (or ungrouped tasks).
+function groupLinks(gid) {
+  const m = overviewModel(ofKind("task"), true, false), label = {};
+  for (const n of m.nodes) label[n.id] = n.kind === "group" ? n.g.label : `${n.t.id} ${n.t.title}`;
+  const link = id => h("a", { class: "node", onclick: () => D.groups.has(id) ? openGroup(id) : select(id) }, label[id] || id);
+  const waits = m.edges.filter(e => e[1] === gid), unlocks = m.edges.filter(e => e[0] === gid);
+  return [...sec("Waits for", list(waits, e => [link(e[0]), ` (${e[2]} link${e[2] > 1 ? "s" : ""})`])),
+          ...sec("Unlocks", list(unlocks, e => [link(e[1]), ` (${e[2]} link${e[2] > 1 ? "s" : ""})`]))];
+}
+
+function groupPanel(g) {
+  const st = groupStats(g);
+  const basis = g.kind === "parent"
+    ? "A task together with the subtasks that were split off from it (orch subtask)."
+    : `Tasks whose files are under ${g.label} Inferred from each task's --files; test files are ignored when a task also touches other files.`;
+  const mix = ["done", "in_progress", "open", "stuck"].filter(k => st[k]).map(k => `${st[k]} ${k.replace("_", " ")}`).join(" · ");
+  const extra = [st.ready && `${st.ready} ready`, st.split && `${st.split} split suggested`].filter(Boolean).join(" · ");
+  return [h("h2", {}, g.label), h("p", { class: "muted" }, `group · ${g.kind === "parent" ? "subtasks" : "folder"}`),
+    h("p", {}, basis), h("p", {}, mix), extra ? h("p", {}, extra) : null,
+    S.group === g.id ? null : h("p", {}, h("button", { onclick: () => openGroup(g.id) }, "Open group")),
+    ...groupLinks(g.id),
+    ...sec(`Tasks (${g.tasks.length})`, list(g.tasks.map(id => D.nodes.get(id)).filter(Boolean), t => [ref(t.id), ` ${t.status} - ${t.title}`]))];
+}
+
 function renderPanel() {
   const p = document.getElementById("panel");
+  const grp = S.sel && D.groups.get(S.sel);
+  if (grp) { p.replaceChildren(...groupPanel(grp).flat().filter(Boolean)); return; }
   const n = S.sel && D.nodes.get(S.sel);
   if (!n) {
-    p.replaceChildren(h("p", { class: "muted" }, "Click a node to see its details. Double-click a task to open its graph. " +
-      "Scroll to zoom, drag the background to pan."));
+    p.replaceChildren(h("p", { class: "muted" }, S.tab === "tasks"
+      ? "Click a group to open it, or a task to see its details. Double-click a task to open its graph."
+      : "Click a node to see its details. Scroll to zoom, drag the background to pan."));
     return;
   }
   const out = [h("h2", {}, `${n.id}`), h("p", { class: "muted" }, [n.kind, n.status].filter(Boolean).join(" · "))];
   if (n.kind !== "commit" && n.kind !== "file") out.push(h("p", {}, n.title));
   if (n.kind === "task") {
-    const i = taskInfo(n), d = n.data;
+    const i = taskInfo(n), d = n.data, gid = D.groupOf.get(n.id);
+    out.push(h("p", {}, h("button", { onclick: () => select(n.id, { tab: "hood" }) }, "Open task graph")));
+    if (gid) out.push(h("p", {}, h("span", { class: "muted" }, "group: "), h("a", { class: "node", onclick: () => openGroup(gid) }, D.groups.get(gid).label)));
     if (n.body) out.push(...sec("Description", h("p", {}, n.body)));
     if (d.accept) out.push(...sec("Done when", h("p", {}, d.accept)));
     if (d.verify) out.push(...sec("Verify command", h("pre", {}, d.verify)));
@@ -645,7 +890,8 @@ function renderHeader() {
   const chips = order.filter(s => counts[s]).map(s => h("span", { class: `chip ${tone({ status: s })}` }, `${counts[s]} ${s.replace("_", " ")}`));
   chips.push(h("span", { class: "chip" }, `${ofKind("session").length} sessions`),
              h("span", { class: "chip" }, `${ofKind("handoff").length} handoffs`));
-  if (r.ready.length) chips.push(h("span", { class: "chip t-active" }, `ready: ${r.ready.join(", ")}`));
+  if (r.ready.length) chips.push(h("span", { class: "chip t-active", title: r.ready.join(", ") },
+    r.ready.length <= 4 ? `ready: ${r.ready.join(", ")}` : `${r.ready.length} ready`));
   document.getElementById("chips").replaceChildren(...chips);
   document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === S.tab));
   const live = document.getElementById("live");
@@ -663,7 +909,26 @@ function renderToolbar() {
         onchange: e => { e.target.checked ? S.kinds.add(k) : S.kinds.delete(k); view().fit = true; render(); } }), k));
     }
   } else if (S.tab === "tasks") {
-    kids.push(h("span", { class: "muted" }, "Left-to-right = execution order (a task starts after everything left of it is merged)."));
+    const tasks = ofKind("task");
+    if (S.group && D.groups.has(S.group)) {
+      kids.push(h("button", { onclick: closeGroup }, "← All groups"),
+        h("strong", {}, D.groups.get(S.group).label),
+        h("span", { class: "muted" }, "Dimmed cards belong to other groups; click one to jump there."));
+    } else {
+      if (D.groups.size) kids.push(h("label", { title: "Groups are inferred from subtasks and from the directories tasks work in" },
+        h("input", { type: "checkbox", checked: groupsOn(tasks) ? "" : null,
+          onchange: e => { S.grouping = e.target.checked; view().fit = true; render(); } }), `Group tasks (${D.groups.size})`));
+      kids.push(h("label", {}, h("input", { type: "checkbox", checked: hideDoneOn(tasks) ? "" : null,
+        onchange: e => { S.hideDone = e.target.checked; view().fit = true; render(); } }), "Hide completed"));
+      const nodes = overviewModel(tasks, groupsOn(tasks), hideDoneOn(tasks)).nodes.length;
+      const mode = S.layout || (nodes > BOARD_AUTO ? "board" : "flow");
+      kids.push(h("label", {}, "Layout ", h("select", { onchange: e => { S.layout = e.target.value; view().fit = true; render(); } },
+        h("option", { value: "board", selected: mode === "board" ? "" : null }, "Board by status"),
+        h("option", { value: "flow", selected: mode === "flow" ? "" : null }, "Flow (execution order)"))));
+      kids.push(h("span", { class: "muted" }, mode === "board"
+        ? "Hover a card to see what it waits for and what it unlocks. Scroll to move, Ctrl+scroll to zoom."
+        : "Left to right = execution order."));
+    }
   } else {
     kids.push(h("span", { class: "muted" }, "One lane per task. Bars are sessions; the strip under a bar is peak context fill vs. the handoff threshold."));
   }
@@ -677,7 +942,8 @@ function renderLegend() {
     ? [["t-done", "done"], ["t-active", "running"], ["t-warn", "handed off"], ["t-bad", "crashed"], ["t-warn", "◆ handoff"], ["t-attempt", "✕ failed attempt"],
        ["t-decision", "● decision"], ["t-commit", "▮ commit"]]
     : S.tab === "tasks"
-      ? [["t-done", "done"], ["t-active", "in progress / ready"], ["t-open", "open"], ["t-bad", "stuck"], ["t-warn", "split suggested"]]
+      ? [["t-done", "done"], ["t-active", "in progress / ready"], ["t-open", "open"], ["t-bad", "stuck"], ["t-warn", "split suggested"],
+         ["t-open", "stacked card = group (click to open)"]]
       : [["t-open", "task / session status colours as in Tasks"], ["t-warn", "handoff"], ["t-decision", "decision"], ["t-attempt", "attempt"],
          ["t-fact", "fact"], ["t-commit", "commit"], ["t-file", "file"]];
   document.getElementById("legend").replaceChildren(...items.map(([c, t]) => sw(c, t)));
@@ -694,7 +960,7 @@ function render() {
   renderHeader(); renderToolbar(); renderLegend();
   vp = sv("g");
   svg.replaceChildren(defs(), vp);
-  emptyMsg = "";
+  emptyMsg = ""; boardActive = false;
   ({ tasks: renderTasks, hood: renderHood, time: renderTime })[S.tab]();
   const box = document.getElementById("empty");
   box.hidden = !emptyMsg; box.textContent = emptyMsg; svg.style.display = emptyMsg ? "none" : "";
@@ -711,8 +977,10 @@ function setData(r) {
   const key = JSON.stringify({ n: r.nodes, e: r.edges, c: r.claims, y: r.ready });
   if (key === rawKey && D) { D.raw.generated = r.generated; renderHeader(); return; }
   rawKey = key; raw = r; D = index(r);
-  if (S.sel && !D.nodes.has(S.sel)) S.sel = null;
-  if (S.sel && !S.focus && D.nodes.get(S.sel).kind === "task") S.focus = S.sel;
+  if (S.sel && !D.nodes.has(S.sel) && !D.groups.has(S.sel)) S.sel = null;
+  if (S.group && !D.groups.has(S.group)) S.group = null;
+  if (S.group && !S.sel) S.sel = S.group;
+  if (S.sel && !S.focus && D.nodes.get(S.sel)?.kind === "task") S.focus = S.sel;
   render();
 }
 async function poll() {

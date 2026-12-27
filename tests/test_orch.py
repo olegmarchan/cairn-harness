@@ -492,5 +492,62 @@ class VizTests(Base):
         self.assertIn("orch graph", out.read_text())
 
 
+class GroupTests(Base):
+    def groups(self):
+        return {g["id"]: g for g in viz.infer_groups(viz.snapshot(self.st, self.p))}
+
+    def test_no_tasks_no_groups(self):
+        self.assertEqual(viz.infer_groups({"nodes": []}), [])
+
+    def test_directory_group_needs_min_tasks_and_ignores_tests(self):
+        a = self.st.add_task("a", files=["src/auth/login.py", "tests/test_login.py"])
+        b = self.st.add_task("b", files=["src/auth/token.py"])
+        c = self.st.add_task("c", files=["src/auth/oauth/google.py", "tests/auth/test_google.py"])
+        d = self.st.add_task("d", files=["docs/a.md"])
+        e = self.st.add_task("e", files=["docs/b.md"])
+        f = self.st.add_task("f")
+        g = self.groups()
+        self.assertEqual(set(g), {"dir:src/auth"})
+        self.assertEqual(g["dir:src/auth"]["tasks"], [a, b, c])
+        self.assertEqual(g["dir:src/auth"]["label"], "src/auth/")
+        self.assertTrue({d, e, f}.isdisjoint(g["dir:src/auth"]["tasks"]))  # two docs tasks are below the minimum
+
+    def test_deepest_shared_directory_wins(self):
+        ids = [self.st.add_task(f"t{i}", files=[f"src/billing/invoice/m{i}.py"]) for i in range(3)]
+        other = [self.st.add_task(f"o{i}", files=[f"src/billing/m{i}.py"]) for i in range(2)]
+        g = self.groups()
+        self.assertEqual(g["dir:src/billing/invoice"]["tasks"], ids)
+        self.assertEqual(g["dir:src/billing"]["tasks"], other)  # too few for their own folder, joins the parent folder
+
+    def test_directory_scope_and_mixed_directories(self):
+        a = self.st.add_task("a", files=["pkg/core/"])
+        b = self.st.add_task("b", files=["pkg/core/x.py"])
+        c = self.st.add_task("c", files=["pkg/core/y.py"])
+        m = self.st.add_task("mixed", files=["lib/a.py", "app/b.py"])  # no common directory: ungrouped
+        g = self.groups()
+        self.assertEqual(g["dir:pkg/core"]["tasks"], [a, b, c])
+        self.assertNotIn(m, [t for grp in g.values() for t in grp["tasks"]])
+
+    def test_subtasks_group_transitively_and_take_precedence(self):
+        root = self.st.add_task("big task", files=["src/auth/a.py"])
+        s1 = self.st.add_task("piece 1", parent=root, files=["src/auth/b.py"])
+        s2 = self.st.add_task("piece 2", parent=s1, files=["src/auth/c.py"])
+        solo = self.st.add_task("solo", files=["src/auth/d.py"])
+        g = self.groups()
+        self.assertEqual(g[f"parent:{root}"]["tasks"], [root, s1, s2])
+        self.assertEqual(g[f"parent:{root}"]["label"], "big task")
+        self.assertNotIn(solo, [t for grp in g.values() for t in grp["tasks"]])  # one task left in src/auth
+        self.assertEqual(len([1 for grp in g.values() for t in grp["tasks"] if t == s1]), 1)  # in exactly one group
+
+    def test_snapshot_and_cli_expose_groups(self):
+        ids = [self.st.add_task(f"t{i}", files=[f"src/x/m{i}.py"]) for i in range(3)]
+        self.assertEqual(viz.snapshot(self.st, self.p)["groups"][0]["tasks"], ids)
+        env = dict(os.environ, ORCH_REPO=str(self.repo))
+        r = subprocess.run([sys.executable, "-m", "orch", "groups"], cwd=ROOT, env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("src/x/", r.stdout)
+        self.assertIn("3 tasks", r.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

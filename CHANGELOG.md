@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/) once it leaves the prototype stage.
 
+## [Unreleased]
+
+### Added
+
+- Tasks are grouped automatically: a task and its subtasks form a group, and other tasks are grouped by the
+  directory they work in (`orch groups` lists the result).
+- `orch viz` Tasks view for large projects: a status board of groups (needs attention, in progress, ready,
+  waiting, completed) with finished work rolled up, and a drill-down into a group with its neighbouring tasks.
+
+### Changed
+
+- The header lists the number of ready tasks instead of every id once there are more than four.
+
 ## [0.1.0] - 2026-12-26
 
 First public release (prototype).

@@ -5,6 +5,7 @@ import json
 import re
 import time
 import webbrowser
+from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -43,7 +44,84 @@ def snapshot(st: Store, project=None) -> dict:
                                                "max_sessions")}
     return {"generated": time.time(), "repo": project.repo.name if project is not None else "",
             "settings": settings, "ready": [t["id"] for t in st.ready_tasks()], "claims": claims,
-            "nodes": nodes, "edges": edges}
+            "groups": infer_groups({"nodes": nodes}), "nodes": nodes, "edges": edges}
+
+
+MIN_GROUP = 3  # a directory becomes a group only when at least this many tasks work under it
+TEST_DIRS = {"test", "tests", "__tests__", "spec", "specs", "e2e"}
+_TEST_NAME = re.compile(r"^(test_.*|.*_test\.[^.]+|.*\.(test|spec)\.[^.]+)$")
+
+
+def _num(task_id):
+    return int(re.sub(r"\D", "", task_id) or 0)
+
+
+def _is_test_file(path):
+    parts = path.split("/")
+    return any(p in TEST_DIRS for p in parts[:-1]) or bool(_TEST_NAME.match(parts[-1]))
+
+
+def _task_dir(files):
+    """The directory a task works in: the common directory of its files.
+
+    Test files are ignored when the task also touches other files, so `src/a.py` plus `tests/test_a.py`
+    is a task in `src`. A path ending in `/` is a directory scope. Returns () when there is no common directory.
+    """
+    entries = [f.strip() for f in files if f.strip().strip("/")]
+    code = [f for f in entries if f.endswith("/") or not _is_test_file(f.strip("/"))] or entries
+    dirs = [f.strip("/").split("/") if f.endswith("/") else f.strip("/").split("/")[:-1] for f in code]
+    if not dirs:
+        return ()
+    common = dirs[0]
+    for d in dirs[1:]:
+        n = 0
+        while n < min(len(common), len(d)) and common[n] == d[n]:
+            n += 1
+        common = common[:n]
+    return tuple(common)
+
+
+def infer_groups(snap: dict) -> list:
+    """Group tasks by structure the graph already records; nothing has to be labelled by hand.
+
+    1. `parent`: a task and everything split off from it (transitively) form one group.
+    2. `dir`: of the remaining tasks, those that work under the same directory, using the deepest directory
+       shared by at least MIN_GROUP tasks. Groups are flat and a task is in at most one group.
+    """
+    tasks = {n["id"]: n for n in snap["nodes"] if n["kind"] == "task"}
+
+    def root(tid):
+        seen = set()
+        while tasks[tid]["data"].get("parent") in tasks and tid not in seen:
+            seen.add(tid)
+            tid = tasks[tid]["data"]["parent"]
+        return tid
+
+    by_root = {}
+    for tid in tasks:
+        by_root.setdefault(root(tid), []).append(tid)
+    groups, taken = [], set()
+    for r, members in by_root.items():
+        if len(members) >= 2:
+            groups.append({"id": f"parent:{r}", "kind": "parent", "label": tasks[r]["title"], "root": r,
+                           "tasks": sorted(members, key=_num)})
+            taken.update(members)
+
+    dirs = {t: _task_dir(tasks[t]["data"].get("files") or []) for t in tasks if t not in taken}
+    tally = Counter()
+    for d in dirs.values():
+        for n in range(1, len(d) + 1):
+            tally[d[:n]] += 1
+    by_dir = {}
+    for t, d in dirs.items():
+        for n in range(len(d), 0, -1):
+            if tally[d[:n]] >= MIN_GROUP:
+                by_dir.setdefault(d[:n], []).append(t)
+                break
+    for d, members in by_dir.items():
+        path = "/".join(d)
+        groups.append({"id": f"dir:{path}", "kind": "dir", "label": path + "/", "tasks": sorted(members, key=_num)})
+    return sorted(groups, key=lambda g: _num(g["tasks"][0]))
 
 
 def select(snap: dict, kinds=None, task=None):

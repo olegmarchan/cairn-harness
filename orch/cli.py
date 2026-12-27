@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import webbrowser
+from collections import Counter
 from pathlib import Path
 
 from . import brief, ctx, gitops, viz
@@ -259,6 +260,19 @@ def cmd_graph(a):
         print(text)
 
 
+def cmd_groups(a):
+    p, st = _open(a)
+    snap = viz.snapshot(st, p)
+    status = {n["id"]: n["status"] for n in snap["nodes"]}
+    for g in snap["groups"]:
+        mix = ", ".join(f"{n} {s}" for s, n in sorted(Counter(status[t] for t in g["tasks"]).items()))
+        print(f"{g['label'][:46]:<48} {g['kind']:<6} {len(g['tasks']):>3} tasks  ({mix})  {' '.join(g['tasks'])}")
+    grouped = {t for g in snap["groups"] for t in g["tasks"]}
+    rest = [n["id"] for n in snap["nodes"] if n["kind"] == "task" and n["id"] not in grouped]
+    if rest:
+        print(f"ungrouped: {len(rest)} tasks ({' '.join(rest[:20])}{' ...' if len(rest) > 20 else ''})")
+
+
 def cmd_viz(a):
     p, st = _open(a)
     if a.serve:
@@ -380,6 +394,9 @@ def main(argv=None):
     s.add_argument("--format", choices=["mermaid", "dot"], default="mermaid")
     s.add_argument("-o", "--output", help="write to a file instead of stdout")
     s.set_defaults(fn=cmd_graph)
+
+    sub.add_parser("groups", help="show how tasks are grouped (inferred from subtasks and file directories)"
+                   ).set_defaults(fn=cmd_groups)
 
     s = sub.add_parser("viz", help="interactive HTML view: task DAG, task graph, session timeline")
     s.add_argument("-o", "--output", help="HTML file to write (default: .orch/viz.html)")

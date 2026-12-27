@@ -460,15 +460,24 @@ orch viz --serve --port 0      # pick a free port
 Three views, switchable at the top; the side panel shows the selected node in full (handoff text, decisions with
 reasons, failed attempts, last verify output, commits, sessions):
 
-- **Tasks** — the dependency DAG, left to right in execution order. Cards are coloured by status and carry
-  `READY`, `CLAIMED` and `SPLIT?` flags plus session/handoff counts and peak context fill.
-  Double-click a card to open its graph.
+- **Tasks** — small projects show the dependency DAG, left to right in execution order, with cards coloured by
+  status and `READY`, `CLAIMED` and `SPLIT?` flags. Past about two dozen tasks the view switches to groups
+  (see below) so that it stays readable: a **board** that sorts groups into *Needs attention*, *In progress*,
+  *Ready to start*, *Waiting on dependencies* and *Completed*, with finished work rolled up into one card
+  (`Hide completed`). Hover a card to see what it waits for and what it unlocks. Click a group to open it: you
+  get its tasks as a flow, plus dimmed neighbours from other groups that you can click to jump there.
+  Double-click a task to open its graph. A `Layout` switch brings back the flow view for the whole project.
 - **Task graph** — one task and its direct neighbours (sessions, handoffs, decisions, attempts, facts, progress,
   commits, files). Toggle node kinds in the toolbar, drag nodes, scroll to zoom. Dotted edges are bookkeeping
   (`by`, `about`, `touches`, `scope`); hover an edge for its meaning.
 - **Timeline** — one lane per task, one bar per session. The strip under a bar is peak context fill against the
   handoff threshold (green / amber above the threshold / red above the hard limit). Diamonds are handoffs, crosses
   are failed attempts, dots are decisions, ticks are commits. Idle gaps longer than 15 minutes are collapsed.
+
+Groups are inferred from what the graph already records, so nothing has to be labelled by hand: a task and
+the subtasks split off from it form a group, and the remaining tasks are grouped by the directory they work in
+(the common directory of their `--files`, ignoring test files; a directory needs at least three tasks).
+`orch groups` prints the result, which is also how to check why a task landed where it did.
 
 Text exports for docs and other tools:
 
