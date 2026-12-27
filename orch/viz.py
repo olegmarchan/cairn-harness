@@ -232,15 +232,27 @@ def _group_names(group, names, ndf, n):
 
 
 def infer_groups(snap: dict) -> list:
-    """Group tasks by structure the graph already records; nothing has to be labelled by hand.
+    """Group tasks; a name given by hand always wins over what can be inferred from structure.
 
-    1. `parent`: a task and everything split off from it (transitively) form one group.
-    2. `feature`: the remaining tasks that work on the same things, judged by the files they touch (an exact
+    1. `label`: tasks added or moved with `--group NAME` (names compare ignoring case and spacing).
+    2. `parent`: of the rest, a task and everything split off from it (transitively) form one group.
+    3. `feature`: the remaining tasks that work on the same things, judged by the files they touch (an exact
        file counts most), their directories, and the words in file names and titles. Features shared by most
-       tasks (app.js, index.html) are discounted, and test files only contribute their names. Groups are flat
-       and a task is in at most one group.
+       tasks (app.js, index.html) are discounted, and test files only contribute their names.
+    Groups are flat and a task is in at most one group.
     """
     tasks = {n["id"]: n for n in snap["nodes"] if n["kind"] == "task"}
+    groups, taken = [], set()
+
+    named = {}
+    for tid, t in tasks.items():
+        label = " ".join((t["data"].get("group") or "").split())
+        if label:
+            named.setdefault(label.casefold(), {"label": label, "tasks": []})["tasks"].append(tid)
+    for key, g in named.items():
+        members = sorted(g["tasks"], key=_num)
+        groups.append({"id": f"label:{key}", "kind": "label", "label": g["label"], "keys": [], "tasks": members})
+        taken.update(members)
 
     def root(tid):
         seen = set()
@@ -251,8 +263,8 @@ def infer_groups(snap: dict) -> list:
 
     by_root = {}
     for tid in tasks:
-        by_root.setdefault(root(tid), []).append(tid)
-    groups, taken = [], set()
+        if tid not in taken:
+            by_root.setdefault(root(tid), []).append(tid)
     for r, members in by_root.items():
         if len(members) >= 2:
             groups.append({"id": f"parent:{r}", "kind": "parent", "label": tasks[r]["title"], "root": r,

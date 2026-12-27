@@ -281,7 +281,8 @@ Each task must have an independently runnable acceptance check. A task definitio
 - `--accept` — observable acceptance criteria;
 - `--verify` — a non-interactive shell command whose exit code decides success;
 - `--files` — optional comma-separated scope hint;
-- `--deps` — optional comma-separated task IDs that must finish first.
+- `--deps` — optional comma-separated task IDs that must finish first;
+- `--group` — optional name of the feature area the task belongs to (see "Visualize the graph").
 
 Example:
 
@@ -490,6 +491,17 @@ ignored, and test files only contribute their names. A group is named after what
 directory, skipping layer and boilerplate names such as `index`, `styles` or `server`; hover a card for the full list.
 `orch groups` prints the result, which is also how to check why a task landed where it did; tasks with nothing in
 common with the others stay ungrouped.
+
+When the inference is weak, name the group yourself. A name always wins over what is inferred:
+
+```bash
+orch add "Show the alarm level in the HUD" --group "client UI" ...   # when creating a task
+orch group --name "client UI" T14 T15 T18 T19                        # for tasks that already exist
+orch group --clear T15                                               # back to the inferred group
+```
+
+Names are compared ignoring case and spacing, and a subtask stays in its parent's named group unless it is given
+its own with `orch subtask --group`.
 
 Text exports for docs and other tools:
 

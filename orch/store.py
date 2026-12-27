@@ -143,12 +143,16 @@ class Store:
         return [_row(r) for r in rows]
 
     # ---- tasks ----
-    def add_task(self, title, *, body="", accept="", verify="", deps=(), files=(), parent=None):
+    def add_task(self, title, *, body="", accept="", verify="", deps=(), files=(), parent=None, group=""):
         for d in list(deps) + ([parent] if parent else []):
             if self.node(d) is None or self.node(d)["kind"] != "task":
                 raise KeyError(f"unknown task {d}")
+        group = (group or "").strip()
+        if parent and not group:  # a subtask stays in its parent's named group
+            group = (self.node(parent)["data"].get("group") or "").strip()
         tid = self.add_node("task", title=title, status="open", body=body,
-                            data={"accept": accept, "verify": verify, "files": list(files), "parent": parent})
+                            data={"accept": accept, "verify": verify, "files": list(files), "parent": parent,
+                                  "group": group})
         with self.tx():
             for d in deps:
                 self.add_edge(tid, d, "depends_on")
@@ -159,6 +163,13 @@ class Store:
                 # splitting: the parent now waits for the subtask
                 self.add_edge(parent, tid, "depends_on")
         return tid
+
+    def set_group(self, tid, name):
+        """Name the group a task belongs to; an empty name removes it."""
+        n = self.node(tid)
+        if n is None or n["kind"] != "task":
+            raise KeyError(f"unknown task {tid}")
+        self.update_node(tid, data={"group": (name or "").strip()})
 
     def _ensure_file(self, path):
         now = time.time()

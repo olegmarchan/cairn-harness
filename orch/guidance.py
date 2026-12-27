@@ -61,7 +61,10 @@ Use `orch add` for each task. Every task needs:
 - `--accept` with observable acceptance criteria;
 - `--verify` with a non-interactive shell command returning zero only on success;
 - `--files` when a useful scope hint is known;
-- `--deps` for all tasks that must be complete and integrated first.
+- `--deps` for all tasks that must be complete and integrated first;
+- `--group "name"` when several tasks belong to one feature area and should be shown together. It is optional:
+  without it, groups are inferred from the files and titles. Use `orch group --name "name" T1 T2` to name
+  existing tasks, and `orch groups` to see the result.
 
 Keep dependencies minimal and tasks independently verifiable. Prefer disjoint file scopes for
 parallel tasks. Do not declare two tasks ready in parallel if they both need to redesign the same

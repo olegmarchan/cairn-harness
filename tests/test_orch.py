@@ -583,6 +583,54 @@ class GroupTests(Base):
         labels = [g["label"] for g in self.groups()]
         self.assertEqual(len(labels), len(set(labels)), labels)
 
+    def test_named_group_wins_over_inference(self):
+        a = self.st.add_task("record replays", files=["src/replay.ts"], group="Client UI")
+        b = self.st.add_task("replay viewer", files=["src/replay.ts", "public/replayPlayer.js"])
+        c = self.st.add_task("replay overlay", files=["public/replayPlayer.js"])
+        g = {x["id"]: x for x in self.groups()}
+        self.assertEqual(g["label:client ui"]["tasks"], [a])           # one task is enough when you name it
+        self.assertEqual(g["label:client ui"]["kind"], "label")
+        self.assertEqual(g["label:client ui"]["label"], "Client UI")
+        self.assertTrue(all(a not in x["tasks"] for x in g.values() if x["kind"] != "label"))
+        self.assertTrue(any(x["tasks"] == [b, c] for x in g.values()))  # the rest is still inferred
+
+    def test_group_names_compare_ignoring_case_and_spacing(self):
+        a = self.st.add_task("a", group="client ui")
+        b = self.st.add_task("b", group="  Client   UI ")
+        g = self.groups()
+        self.assertEqual([(x["label"], x["tasks"]) for x in g], [("client ui", [a, b])])
+
+    def test_subtask_inherits_the_parents_named_group(self):
+        root = self.st.add_task("big", group="Billing")
+        inherit = self.st.add_task("piece", parent=root)
+        own = self.st.add_task("other piece", parent=root, group="Reports")
+        by = {x["label"]: x["tasks"] for x in self.groups()}
+        self.assertEqual(by["Billing"], [root, inherit])
+        self.assertEqual(by["Reports"], [own])
+
+    def test_orch_group_command_sets_and_clears(self):
+        ids = [self.st.add_task(f"t{i}") for i in range(3)]
+        env = dict(os.environ, ORCH_REPO=str(self.repo))
+        run = lambda *a: subprocess.run([sys.executable, "-m", "orch", *a], cwd=ROOT, env=env, capture_output=True, text=True)
+        r = run("group", "--name", "client UI", ids[0], ids[1])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual({x["label"]: x["tasks"] for x in self.groups()}, {"client UI": ids[:2]})
+        self.assertEqual(run("group", "--clear", ids[0]).returncode, 0)
+        self.assertEqual({x["label"]: x["tasks"] for x in self.groups()}, {"client UI": [ids[1]]})
+        self.assertEqual(run("group", "--clear", ids[1]).returncode, 0)
+        self.assertEqual(self.groups(), [])                              # nobody has the name any more
+        bad = run("group", "--name", "x", ids[2], "T99")                  # nothing changes when one id is unknown
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertEqual(self.st.node(ids[2])["data"]["group"], "")
+        self.assertNotEqual(run("group", ids[2]).returncode, 0)            # neither --name nor --clear
+
+    def test_add_command_accepts_group(self):
+        env = dict(os.environ, ORCH_REPO=str(self.repo))
+        r = subprocess.run([sys.executable, "-m", "orch", "add", "task", "--group", "Search"], cwd=ROOT, env=env,
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.st.node(r.stdout.strip())["data"]["group"], "Search")
+
     def test_grouping_is_deterministic(self):
         for i in range(6):
             self.st.add_task(f"w{i}", files=[f"src/mod{i % 2}/f{i}.py"])

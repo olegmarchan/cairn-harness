@@ -60,7 +60,7 @@ def cmd_task_add(a):
     p, st = _open(a)
     try:
         tid = st.add_task(a.title, body=a.body or "", accept=a.accept or "", verify=a.verify or "",
-                          deps=_csv(a.deps), files=_csv(a.files))
+                          deps=_csv(a.deps), files=_csv(a.files), group=a.group or "")
     except KeyError as e:
         sys.exit(f"error: {e.args[0]}")
     print(tid)
@@ -72,7 +72,7 @@ def cmd_subtask(a):
     if not parent:
         sys.exit("subtask must be called from a worker session (ORCH_TASK) or with --task")
     tid = st.add_task(a.title, body=a.body or "", accept=a.accept or "", verify=a.verify or "",
-                      files=_csv(a.files), parent=parent)
+                      files=_csv(a.files), parent=parent, group=a.group or "")
     st.add_note("decision", parent, sid, f"split off subtask {tid}: {a.title}")
     print(f"{tid} (task {parent} now waits for it)")
 
@@ -260,6 +260,18 @@ def cmd_graph(a):
         print(text)
 
 
+def cmd_group(a):
+    p, st = _open(a)
+    if bool(a.name) == bool(a.clear):
+        sys.exit("give --name NAME to put the tasks in a group, or --clear to take them out of it")
+    unknown = [t for t in a.ids if not (st.node(t) and st.node(t)["kind"] == "task")]
+    if unknown:
+        sys.exit(f"error: unknown task {', '.join(unknown)}")
+    for tid in a.ids:
+        st.set_group(tid, "" if a.clear else a.name)
+    print(f"{' '.join(a.ids)}: " + ("group cleared" if a.clear else f"group {a.name.strip()!r}"))
+
+
 def cmd_groups(a):
     p, st = _open(a)
     snap = viz.snapshot(st, p)
@@ -347,6 +359,7 @@ def main(argv=None):
     s.add_argument("--verify", help="shell command; exit 0 = task done")
     s.add_argument("--deps", help="comma-separated task ids")
     s.add_argument("--files", help="comma-separated files in scope")
+    s.add_argument("--group", help="name the feature area this task belongs to (default: inferred)")
     s.set_defaults(fn=cmd_task_add)
 
     s = sub.add_parser("subtask", help="(worker) split off a subtask the current task will wait for")
@@ -355,6 +368,7 @@ def main(argv=None):
     s.add_argument("--accept")
     s.add_argument("--verify")
     s.add_argument("--files")
+    s.add_argument("--group", help="group name (default: the parent's group)")
     s.add_argument("--task")
     s.set_defaults(fn=cmd_subtask)
 
@@ -427,6 +441,12 @@ def main(argv=None):
     s.add_argument("--format", choices=["mermaid", "dot"], default="mermaid")
     s.add_argument("-o", "--output", help="write to a file instead of stdout")
     s.set_defaults(fn=cmd_graph)
+
+    s = sub.add_parser("group", help="put existing tasks in a named group, or take them out of it")
+    s.add_argument("ids", nargs="+", metavar="TASK")
+    s.add_argument("--name", help="group name")
+    s.add_argument("--clear", action="store_true", help="remove the tasks from their named group")
+    s.set_defaults(fn=cmd_group)
 
     sub.add_parser("groups", help="show how tasks are grouped (inferred from subtasks and file directories)"
                    ).set_defaults(fn=cmd_groups)
