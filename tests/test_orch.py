@@ -492,6 +492,17 @@ class VizTests(Base):
         self.assertIn("orch graph", out.read_text())
 
 
+class VersionTests(unittest.TestCase):
+    def test_version_names_the_running_code(self):
+        from orch.cli import version_string
+        v = version_string()
+        self.assertTrue(v.startswith("cairn-harness 0."), v)
+        r = subprocess.run([sys.executable, "-m", "orch", "--version"], cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), v)
+        self.assertIn("checkout:", v)  # these tests run from a source checkout
+
+
 class GroupTests(Base):
     def groups(self):
         return {g["id"]: g for g in viz.infer_groups(viz.snapshot(self.st, self.p))}

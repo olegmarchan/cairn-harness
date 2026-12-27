@@ -293,8 +293,41 @@ def _head_or_none():
         return None
 
 
+def version_string():
+    """cairn-harness version plus where the running code comes from (branch and commit)."""
+    from . import __version__
+    origin = ""
+    try:
+        from importlib.metadata import distribution
+        raw = distribution("cairn-harness").read_text("direct_url.json")
+        info = json.loads(raw) if raw else {}
+        vcs = info.get("vcs_info") or {}
+        if vcs.get("commit_id"):
+            origin = f"{vcs.get('requested_revision') or 'default branch'} @ {vcs['commit_id'][:7]}"
+    except Exception:
+        pass
+    if not origin:
+        root = Path(__file__).resolve().parent.parent
+        if (root / ".git").exists():
+            sha = gitops.git(root, "rev-parse", "--short", "HEAD", check=False)
+            branch = gitops.git(root, "branch", "--show-current", check=False) or "detached"
+            dirty = " +local changes" if gitops.git(root, "status", "--porcelain", check=False) else ""
+            origin = f"checkout: {branch} @ {sha}{dirty}"
+    return f"cairn-harness {__version__}" + (f" ({origin})" if origin else "")
+
+
+class _Version(argparse.Action):
+    def __init__(self, option_strings, dest, **kw):
+        super().__init__(option_strings, dest, nargs=0, **kw)
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        print(version_string())
+        parser.exit()
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="orch", description=__doc__)
+    ap.add_argument("--version", action=_Version, help="show the version and which branch and commit it runs from")
     ap.add_argument("--repo", help="target git repo (default: cwd or $ORCH_REPO)")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
