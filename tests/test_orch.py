@@ -524,7 +524,8 @@ class GroupTests(Base):
         f = self.st.add_task("audio cues", files=["public/audio.js"])
         by = {tuple(g["tasks"]): g for g in self.groups()}
         self.assertEqual(set(by), {(a, b, c), (d, e)})
-        self.assertIn("replay", by[(a, b, c)]["keys"])
+        self.assertTrue(any("replay" in k for k in by[(a, b, c)]["keys"]), by[(a, b, c)]["keys"])
+        self.assertIn("replay", by[(a, b, c)]["label"])
         self.assertEqual(by[(a, b, c)]["kind"], "feature")
         self.assertTrue(by[(a, b, c)]["id"].startswith("feature:"))
         self.assertNotIn(f, [t for g in by.values() for t in g["tasks"]])
@@ -557,6 +558,30 @@ class GroupTests(Base):
         self.assertEqual(g[f"parent:{root}"]["tasks"], [root, s1, s2])
         self.assertEqual(g[f"parent:{root}"]["label"], "big task")
         self.assertEqual(sum(1 for x in g.values() for t in x["tasks"] if t == s1), 1)  # in exactly one group
+
+    def test_group_name_keeps_phrases_and_drops_duplicates(self):
+        self.st.add_task("Build first-person hands", files=["public/viewmodel.js"])
+        self.st.add_task("Add first-person gadget props", files=["public/viewmodel.js", "test/viewmodel.test.ts"])
+        self.st.add_task("Show replay viewer", files=["public/replayPlayer.js", "test/replayViewer.test.ts"])
+        self.st.add_task("Replay viewer polish", files=["public/replayPlayer.js"])
+        by = {g["label"]: g for g in self.groups()}
+        self.assertIn("first-person · viewmodel", by)      # a phrase stays whole instead of "first · person"
+        self.assertIn("replay-viewer", by)                  # not "replay-viewer · replay player"
+
+    def test_group_names_skip_layer_and_boilerplate_names(self):
+        ids = [self.st.add_task(f"ui work {i}", files=["public/index.html", "public/styles.css", f"public/feature{i}.js"])
+               for i in range(3)]
+        ids += [self.st.add_task(f"search part {i}", files=[f"src/search/part{i}.py"]) for i in range(3)]
+        labels = [g["label"] for g in self.groups()]
+        self.assertFalse(any(w in l for l in labels for w in ("index", "styles", "public")), labels)
+
+    def test_group_labels_are_unique(self):
+        for i in range(3):
+            self.st.add_task(f"cache a{i}", files=[f"src/cache/a{i}.py"])
+        for i in range(3):
+            self.st.add_task(f"cache b{i}", files=[f"lib/cache/b{i}.py"])
+        labels = [g["label"] for g in self.groups()]
+        self.assertEqual(len(labels), len(set(labels)), labels)
 
     def test_grouping_is_deterministic(self):
         for i in range(6):

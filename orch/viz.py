@@ -160,28 +160,75 @@ def _cluster(tasks):
     return [sorted(m, key=_num) for m in members.values() if len(m) >= MIN_GROUP], feats, df, idf
 
 
-def _group_keys(group, feats, idf):
-    """Name a cluster after the features most of its tasks share, preferring the rarer ones."""
-    count, weight = Counter(), Counter()
-    for t in group:
-        for k, w in feats[t].items():
-            if k in idf and k[0] != "f":
-                count[k] += 1
-                weight[k] += w
-    ranked = sorted(((weight[k] / len(group)) * idf[k], k) for k, c in count.items() if c >= 2)
-    names, dirs = [], []
-    for _, k in reversed(ranked):
-        name = k[2:]
-        if k[0] == "d":
-            if any(name.startswith(d) or d.startswith(name) for d in dirs):
-                continue
-            dirs.append(name)
-        elif any(name in d.split("/") for d in dirs):
+# names that describe a layer or boilerplate rather than a feature; used for a group name only as a last resort
+_GENERIC = set("""index app main styles style utils util helpers common config types constants setup init server client
+src lib public static assets component components readme""".split())
+
+
+def _names(task):
+    """Candidate names for a group, as {key: (display, weight)}: whole file names, title words and phrases, module dirs."""
+    out = {}
+
+    def put(key, display, weight):
+        if key not in out or weight > out[key][1]:
+            out[key] = (display, weight)
+
+    tokens = _words(task["title"])
+    for w in tokens:
+        if w not in _STOP:
+            put(w, w, 1.0)
+    for a, b in zip(tokens, tokens[1:]):
+        if a not in _STOP and b not in _STOP:
+            put(a + b, f"{a}-{b}", 1.1)
+    for raw in task["data"].get("files") or []:
+        path = raw.strip().strip("/")
+        if not path:
             continue
-        names.append(name + ("/" if k[0] == "d" else ""))
-        if len(names) == 3:
+        parts = path.split("/")
+        if raw.strip().endswith("/") or not _is_test_file(path):
+            folder = parts if raw.strip().endswith("/") else parts[:-1]
+            if len(folder) >= 2 and folder[-1].lower() not in _GENERIC:
+                put("d:" + "/".join(folder), "/".join(folder) + "/", 0.9)
+        if not raw.strip().endswith("/"):
+            words = _words(_stem(path))
+            if words:
+                put("".join(words), " ".join(words), 0.7)
+    return out
+
+
+def _group_names(group, names, ndf, n):
+    """Name a cluster after what most of its tasks share and few other tasks do. Returns up to four names."""
+    seen, shown = Counter(), {}
+    weight = Counter()
+    for t in group:
+        for k, (display, w) in names[t].items():
+            seen[k] += 1
+            weight[k] += w
+            shown.setdefault(k, display)
+    limit = min(max(4, 0.3 * n), HUB_FILES)
+
+    def rank(allow_generic):
+        out = []
+        for k, c in seen.items():
+            if c < 2 or ndf[k] > limit or (k in _GENERIC) != allow_generic:
+                continue
+            out.append((weight[k] / len(group) * math.log((n + 1) / (ndf[k] + 0.5)), k))
+        return sorted(out, key=lambda x: (-x[0], x[1]))
+
+    ranked = rank(False) or rank(True)
+    chosen, squashed, used, top = [], [], set(), 0
+    for score, k in ranked:
+        flat = re.sub(r"[^a-z0-9]", "", shown[k].lower())
+        parts = set(re.findall(r"[a-z0-9]+", shown[k].lower()))
+        if any(flat in other or other in flat for other in squashed) or parts & used:
+            continue   # the same thing under another name: `replay-viewer` and `replay player`
+        top = top or score
+        chosen.append((score, shown[k]))
+        squashed.append(flat)
+        used |= parts
+        if len(chosen) == 4:
             break
-    return names
+    return [d for _, d in chosen], [sc / top >= 0.5 for sc, _ in chosen] if chosen else []
 
 
 def infer_groups(snap: dict) -> list:
@@ -215,10 +262,17 @@ def infer_groups(snap: dict) -> list:
     rest = [t for tid, t in tasks.items() if tid not in taken]
     if MIN_GROUP <= len(rest) <= MAX_CLUSTERED:
         clusters, feats, df, idf = _cluster(rest)
+        names = {t["id"]: _names(t) for t in rest}
+        ndf = Counter(k for nm in names.values() for k in nm)
         for members in clusters:
-            keys = _group_keys(members, feats, idf)
-            groups.append({"id": f"feature:{members[0]}", "kind": "feature", "keys": keys,
-                           "label": " · ".join(keys) or ", ".join(members[:3]), "tasks": members})
+            keys, strong = _group_names(members, names, ndf, len(rest))
+            label = " · ".join([k for k, ok in zip(keys, strong) if ok][:2]) or ", ".join(members[:3])
+            groups.append({"id": f"feature:{members[0]}", "kind": "feature", "keys": keys, "label": label, "tasks": members})
+    seen = Counter(g["label"] for g in groups)
+    for g in groups:   # two groups must not look alike: borrow the next name, else number them
+        if seen[g["label"]] > 1:
+            extra = [k for k in g.get("keys", []) if k not in g["label"]]
+            g["label"] += f" · {extra[0]}" if extra else f" ({g['tasks'][0]})"
     return sorted(groups, key=lambda g: _num(g["tasks"][0]))
 
 

@@ -10,7 +10,8 @@ All notable changes to this project are documented here. The format follows
 
 - Tasks are grouped automatically: a task and its subtasks form a group, and the other tasks are clustered by the
   files they touch, their directories and the words in file names and titles, so a feature that spans client and
-  server stays together (`orch groups` lists the result).
+  server stays together. A group is named after what its tasks share (a file name, a phrase from the titles or a
+  module directory), without layer and boilerplate names like `index` or `server` (`orch groups` lists the result).
 - `orch viz` Tasks view for large projects: a status board of groups (needs attention, in progress, ready,
   waiting, completed) with finished work rolled up, and a drill-down into a group with its neighbouring tasks.
 

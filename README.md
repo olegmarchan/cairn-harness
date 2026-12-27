@@ -486,7 +486,8 @@ subtasks split off from it form a group. The remaining tasks are clustered by wh
 touch (an exact shared file counts most), their directories, and the words in file names and titles. That finds
 features that cut across layers (a replay viewer that touches `src/replay.ts` and `public/replayPlayer.js`) as
 well as modules that live in one directory. Files that almost every task touches (`app.js`, `index.html`) are
-ignored, and test files only contribute their names. A group is named after the features its tasks share.
+ignored, and test files only contribute their names. A group is named after what its tasks share: a file name, a phrase from the titles (`first-person`) or a module
+directory, skipping layer and boilerplate names such as `index`, `styles` or `server`; hover a card for the full list.
 `orch groups` prints the result, which is also how to check why a task landed where it did; tasks with nothing in
 common with the others stay ungrouped.
 

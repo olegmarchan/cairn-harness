@@ -426,7 +426,10 @@ function groupCard(n, p, ev = {}) {
   const cls = st.stuck ? "t-bad" : st.in_progress ? "t-active" : st.finished ? "t-done" : "t-open";
   const el = sv("g", { class: `node ${cls}${S.sel === g.id ? " sel" : ""}`, "data-id": g.id,
     transform: `translate(${p.x} ${p.y})`, onclick: () => openGroup(g.id), ...ev },
-    sv("title", {}, `${g.label}\n${st.n} tasks, ${st.done} done\nClick to open`),
+    sv("title", {}, `${g.label}\n${st.n} tasks, ${st.done} done\n` +
+      (g.kind === "feature" && (g.keys || []).length ? `Shared: ${g.keys.join(", ")}\n` : "") +
+      g.tasks.slice(0, 5).map(id => `${id} ${D.nodes.get(id)?.title || ""}`.slice(0, 70)).join("\n") +
+      (g.tasks.length > 5 ? `\n... and ${g.tasks.length - 5} more` : "") + "\n\nClick to open"),
     sv("rect", { class: "pile", x: 9, y: -6, width: W - 18, height: Hh, rx: 10 }),
     sv("rect", { class: "shape", width: W, height: Hh, rx: 10 }),
     sv("text", { class: "tag", x: 12, y: 19 }, g.kind === "parent" ? "SUBTASKS" : "FEATURE"),
