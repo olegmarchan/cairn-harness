@@ -16,8 +16,12 @@ All notable changes to this project are documented here. The format follows
 - `orch --version` reports the version and the branch and commit the code runs from, and
   `scripts/deploy-dev.sh` installs the `develop` branch with uv (see CONTRIBUTING.md).
 
+- Timeline by worker slot: rows are slots instead of tasks, with per-slot busy percentage, highlighting of the
+  selected task or group, time zoom and sticky slot labels.
+
 ### Changed
 
+- A session still marked running is drawn for at most `session_timeout`, so a stale one no longer stretches to now.
 - The header lists the number of ready tasks instead of every id once there are more than four.
 
 ## [0.1.0] - 2026-12-26

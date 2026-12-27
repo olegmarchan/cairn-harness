@@ -472,9 +472,14 @@ reasons, failed attempts, last verify output, commits, sessions):
 - **Task graph** — one task and its direct neighbours (sessions, handoffs, decisions, attempts, facts, progress,
   commits, files). Toggle node kinds in the toolbar, drag nodes, scroll to zoom. Dotted edges are bookkeeping
   (`by`, `about`, `touches`, `scope`); hover an edge for its meaning.
-- **Timeline** — one lane per task, one bar per session. The strip under a bar is peak context fill against the
-  handoff threshold (green / amber above the threshold / red above the hard limit). Diamonds are handoffs, crosses
-  are failed attempts, dots are decisions, ticks are commits. Idle gaps longer than 15 minutes are collapsed.
+- **Timeline** — one row per worker slot, so the number of rows is the peak parallelism and the view stays small
+  however many tasks there are. Each bar is a session (labelled with its task); sessions that overlap in time
+  land on different rows, and each row shows how busy its slot was. The strip under a bar is peak context fill
+  against the handoff threshold (green, amber above the threshold, red above the hard limit). Diamonds are
+  handoffs, crosses are failed attempts, dots are decisions, ticks are commits. Selecting a task, session or
+  group highlights its sessions. Idle gaps longer than 15 minutes are collapsed. Scroll to move, Ctrl+scroll (or
+  the + and - buttons) to zoom the time axis; the initial zoom makes a typical session readable and starts at
+  the latest activity.
 
 Groups are inferred from what the graph already records, so nothing has to be labelled by hand: a task and
 the subtasks split off from it form a group, and the remaining tasks are grouped by the directory they work in

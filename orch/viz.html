@@ -100,6 +100,8 @@ svg text.sub { fill: var(--muted); font-size: 11px; }
 svg text.tag { font-size: 10px; font-weight: 600; fill: var(--c); }
 svg .edge { fill: none; stroke: var(--line); stroke-width: 1.5; }
 svg .edge.hot { stroke: var(--accent); stroke-width: 2; }
+svg .stickybg { fill: var(--bg); }
+svg .dim { opacity: .3; }
 svg .elabel { fill: var(--muted); font-size: 10px; }
 svg text.sect { fill: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: .08em; }
 svg .pile { fill: var(--b); stroke: var(--c); stroke-width: 1.5; opacity: .45; }
@@ -153,7 +155,7 @@ const ALL_KINDS = ["task", "session", "handoff", "decision", "attempt", "fact", 
 // ---------------------------------------------------------------- state
 let D = null;                                  // indexed snapshot
 const S = { tab: "tasks", sel: null, focus: null, kinds: new Set(ALL_KINDS.filter(k => k !== "file")),
-            pos: {}, view: {}, group: null, grouping: null, hideDone: null, layout: null };
+            pos: {}, view: {}, group: null, grouping: null, hideDone: null, layout: null, tz: null, tmarks: null };
 let raw = null, rawKey = "";
 
 // ---------------------------------------------------------------- helpers
@@ -237,19 +239,32 @@ function taskInfo(t) {
 function sessionEnd(s) {
   const st = s.data.started || s.created_at;
   if (s.data.duration_s != null) return st + s.data.duration_s;
-  return s.status === "running" ? D.raw.generated : Math.max(st, s.updated_at);
+  return s.status === "running" ? Math.min(D.raw.generated, st + ((D.raw.settings || {}).session_timeout || 3600)) : Math.max(st, s.updated_at);
 }
 
 // ---------------------------------------------------------------- pan / zoom
 const svg = document.getElementById("svg");
-let vp = null, emptyMsg = "", boardActive = false;
+let vp = null, emptyMsg = "", scrollMode = false, stickyLabels = null, timeWidth = 0, tzEff = 1;
 const empty = m => { emptyMsg = m; };
 const view = () => (S.view[S.tab] ||= { x: 0, y: 0, k: 1, fit: true });
-function applyView() { const v = view(); vp.setAttribute("transform", `translate(${v.x} ${v.y}) scale(${v.k})`); }
+function applyView() {
+  const v = view();
+  if (S.tab === "time") {
+    const w = svg.getBoundingClientRect().width;
+    v.x = Math.min(0, Math.max(v.x, Math.min(0, w - timeWidth)));
+  }
+  vp.setAttribute("transform", `translate(${v.x} ${v.y}) scale(${v.k})`);
+  if (stickyLabels) stickyLabels.setAttribute("transform", `translate(0 ${v.y})`);
+}
 function fitView() {
   const v = view(), r = svg.getBoundingClientRect(), bb = vp.getBBox();
   if (!bb.width || !bb.height) return;
-  if (boardActive) {
+  if (S.tab === "time") {
+    v.k = 1; v.y = 8; v.fit = false;
+    v.x = S.tz == null ? Math.min(0, r.width - timeWidth) : 0;
+    applyView(); return;
+  }
+  if (scrollMode) {
     v.k = Math.min(1, (r.width - 48) / bb.width); v.x = 24 - bb.x * v.k; v.y = 20 - bb.y * v.k;
     v.fit = false; applyView(); return;
   }
@@ -261,7 +276,8 @@ function fitView() {
 svg.addEventListener("wheel", e => {
   e.preventDefault();
   const v = view(), r = svg.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
-  if (boardActive && !e.ctrlKey && !e.metaKey) { v.x -= e.deltaX; v.y -= e.deltaY; applyView(); return; }
+  if (S.tab === "time" && (e.ctrlKey || e.metaKey)) { zoomTime(Math.exp(-e.deltaY * 0.004), mx); return; }
+  if (scrollMode && !e.ctrlKey && !e.metaKey) { v.x -= e.deltaX; v.y -= e.deltaY; applyView(); return; }
   const k = Math.min(5, Math.max(0.15, v.k * Math.exp(-e.deltaY * 0.0015)));
   v.x = mx - (mx - v.x) * (k / v.k); v.y = my - (my - v.y) * (k / v.k); v.k = k; applyView();
 }, { passive: false });
@@ -507,7 +523,7 @@ function bucket(n) {
 }
 
 function renderBoard(m) {
-  boardActive = true;
+  scrollMode = true;
   const avail = Math.max(CARD.w, svg.getBoundingClientRect().width - 48), gap = 24, rowH = GROUP_CARD.h + 36;
   const cols = Math.max(1, Math.floor((avail + gap) / (CARD.w + gap)));
   const pos = new Map(), heads = [];
@@ -685,49 +701,93 @@ function startDrag(ev, id) {
   window.addEventListener("pointermove", mv); window.addEventListener("pointerup", up);
 }
 
-// ---------------------------------------------------------------- tab 3: session timeline
-const LANE = { label: 210, h: 92, bar: 38 };
+// ---------------------------------------------------------------- tab 3: session timeline by worker slot
+const LANE = { label: 150, h: 92, bar: 38 };
+
+// First-fit: sessions that overlap in time get different rows, so the number of rows is the peak parallelism.
+function assignSlots(sessions) {
+  const slot = new Map(), ends = [];
+  const start = s => s.data.started || s.created_at;
+  for (const s of [...sessions].sort((a, b) => start(a) - start(b) || num(a.id) - num(b.id))) {
+    let i = ends.findIndex(e => e <= start(s) + 0.5);
+    if (i < 0) { i = ends.length; ends.push(0); }
+    ends[i] = sessionEnd(s); slot.set(s.id, i);
+  }
+  return { slot, count: ends.length };
+}
+
+const MARK_KINDS = ["handoff", "attempt", "commit", "decision"];
+const showAllMarks = () => S.tmarks == null ? MARK_KINDS.reduce((n, k) => n + ofKind(k).length, 0) <= 250 : S.tmarks;
+
+function zoomTime(f, mx) {
+  const v = view(), old = tzEff, nz = Math.min(60, Math.max(1, old * f));
+  if (nz === old) return;
+  if (mx == null) mx = svg.getBoundingClientRect().width / 2;
+  const wx = (mx - v.x) / v.k, nwx = LANE.label + (wx - LANE.label) * (nz / old);
+  v.x = mx - nwx * v.k; S.tz = nz; render();
+}
+
+// Tasks to emphasise: the selected task, the task of the selected session, or the tasks of the selected group.
+function highlightedTasks() {
+  const g = D.groups.get(S.sel) || D.groups.get(S.group);
+  if (g) return new Set(g.tasks);
+  const n = S.sel && D.nodes.get(S.sel);
+  if (!n) return null;
+  if (n.kind === "task") return new Set([n.id]);
+  const t = n.kind === "session" ? to(n.id, "works_on")[0] : to(n.id, "for")[0];
+  return t ? new Set([t.id]) : null;
+}
 
 function renderTime() {
-  const tasks = ofKind("task"), sessions = ofKind("session");
+  scrollMode = true;
+  const sessions = ofKind("session");
   if (!sessions.length) { empty("No sessions yet — start a run with `orch run`."); return; }
-  const marks = [];
-  for (const t of tasks) {
-    for (const n of from(t.id, "for")) if (["handoff", "commit", "attempt", "decision"].includes(n.kind)) marks.push({ t, n, at: n.created_at });
-  }
-  const iv = sessions.map(s => [s.data.started || s.created_at, sessionEnd(s)]).concat(marks.map(m => [m.at, m.at]));
-  const GAP = 900, BREAK = 44, W = Math.max(640, svg.getBoundingClientRect().width - LANE.label - 80);
+  const start = s => s.data.started || s.created_at;
+  const taskOf = new Map(sessions.map(s => [s.id, to(s.id, "works_on")[0]]));
+  const { slot, count } = assignSlots(sessions);
+  let marks = MARK_KINDS.flatMap(k => ofKind(k)).map(n => ({ n, sid: (D.out.get(n.id) || []).find(e => e.kind === "by")?.dst }))
+    .filter(m => slot.has(m.sid));
+  if (!showAllMarks()) marks = marks.filter(m => m.n.kind === "handoff" || m.n.kind === "attempt");
+
+  const iv = sessions.map(s => [start(s), sessionEnd(s)]).concat(marks.map(m => [m.n.created_at, m.n.created_at]));
+  const GAP = 900, BREAK = 44, avail = Math.max(640, svg.getBoundingClientRect().width - LANE.label - 60);
   iv.sort((a, b) => a[0] - b[0]);
   const segs = [];
   for (const [a, b] of iv) {
     const last = segs[segs.length - 1];
     if (last && a <= last.t1 + GAP) last.t1 = Math.max(last.t1, b); else segs.push({ t0: a, t1: b });
   }
-  const busy = Math.max(1, segs.reduce((s, g) => s + (g.t1 - g.t0), 0)), pps = (W - BREAK * (segs.length - 1)) / busy;
+  const busy = Math.max(1, segs.reduce((s, g) => s + (g.t1 - g.t0), 0));
+  let tz = S.tz;
+  if (tz == null) {  // auto: widen until the typical session is about 40px wide
+    const durs = sessions.map(s => sessionEnd(s) - start(s)).sort((a, b) => a - b), med = durs[Math.floor(durs.length / 2)] || 1;
+    tz = Math.min(60, Math.max(1, 40 / (med * (avail - BREAK * (segs.length - 1)) / busy)));
+  }
+  tzEff = tz;
+  const pps = (avail * tz - BREAK * (segs.length - 1)) / busy;
   let acc = LANE.label;
   segs.forEach(g => { g.x0 = acc; g.x1 = acc + (g.t1 - g.t0) * pps; acc = g.x1 + BREAK; });
   const X = t => {
     for (const g of segs) if (t <= g.t1) return g.x0 + Math.max(0, t - g.t0) * pps;
     return segs[segs.length - 1].x1;
   };
-  const H = tasks.length * LANE.h, top = 34, cfg = D.raw.settings || {};
+  timeWidth = segs[segs.length - 1].x1 + 40;
+  const H = count * LANE.h, top = 34, cfg = D.raw.settings || {}, hl = highlightedTasks();
 
   // axis + grid
   const gx = sv("g");
   vp.append(gx);
   segs.forEach((g, i) => {
     const span = g.t1 - g.t0, steps = [1, 5, 10, 30, 60, 300, 600, 1800, 3600, 7200, 21600, 43200, 86400];
-    const step = steps.find(s => span / s * 1 <= (g.x1 - g.x0) / 90) || steps[steps.length - 1];
-    const start = Math.ceil(g.t0 / step) * step;
+    const step = steps.find(s => span / s <= (g.x1 - g.x0) / 90) || steps[steps.length - 1];
     gx.append(sv("line", { class: "axis", x1: g.x0, x2: g.x1, y1: top - 6, y2: top - 6 }));
-    for (let t = start; t <= g.t1; t += step) {
+    for (let t = Math.ceil(g.t0 / step) * step; t <= g.t1; t += step) {
       const x = X(t);
       gx.append(sv("line", { class: "grid", x1: x, x2: x, y1: top - 6, y2: top + H }),
         sv("text", { class: "sub", x, y: top - 12, "text-anchor": "middle" },
           new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: step < 60 ? "2-digit" : undefined })));
     }
-    const d0 = new Date(g.t0 * 1000).toLocaleDateString([], { month: "short", day: "numeric" });
-    gx.append(sv("text", { class: "sub", x: g.x0, y: top - 26 }, d0));
+    gx.append(sv("text", { class: "sub", x: g.x0, y: top - 26 }, new Date(g.t0 * 1000).toLocaleDateString([], { month: "short", day: "numeric" })));
     if (i > 0) {
       const bx = g.x0 - BREAK / 2;
       gx.append(sv("path", { class: "brk", d: `M${bx - 4} ${top - 12} l8 6 M${bx - 4} ${top + H} l8 -6` }),
@@ -736,45 +796,53 @@ function renderTime() {
     }
   });
 
-  tasks.forEach((t, i) => {
-    const y = top + i * LANE.h, info = taskInfo(t);
-    const lab = sv("g", { class: `node ${tone(t)}${S.sel === t.id ? " sel" : ""}`, "data-id": t.id,
-      onclick: () => select(t.id), ondblclick: () => select(t.id, { tab: "hood" }) },
-      sv("rect", { class: "shape", x: 0, y: y + 4, width: LANE.label - 14, height: LANE.h - 12, rx: 8 }),
-      sv("text", { class: "id", x: 10, y: y + 24 }, t.id),
-      sv("text", { class: "tag", x: LANE.label - 24, y: y + 24, "text-anchor": "end" }, t.status.toUpperCase()));
-    wrap(t.title, LANE.label - 34, font(12), 2).forEach((l, j) => lab.append(sv("text", { x: 10, y: y + 42 + j * 14 }, l)));
-    vp.append(sv("line", { class: "lane", x1: 0, x2: segs[segs.length - 1].x1 + 20, y1: y + LANE.h - 2, y2: y + LANE.h - 2 }), lab);
+  // slot labels stay in place while the timeline scrolls sideways
+  stickyLabels = sv("g");
+  stickyLabels.append(sv("rect", { class: "stickybg", x: -4000, y: -4000, width: 4000 + LANE.label - 10, height: 12000 }));
+  const slotBusy = new Array(count).fill(0);
+  sessions.forEach(s => { slotBusy[slot.get(s.id)] += Math.max(0, sessionEnd(s) - start(s)); });
+  for (let i = 0; i < count; i++) {
+    const y = top + i * LANE.h;
+    vp.append(sv("line", { class: "lane", x1: LANE.label - 10, x2: timeWidth, y1: y + LANE.h - 2, y2: y + LANE.h - 2 }));
+    stickyLabels.append(sv("text", { class: "id", x: 8, y: y + 28 }, `Worker ${i + 1}`),
+      sv("text", { class: "sub", x: 8, y: y + 46 }, `${Math.round(100 * slotBusy[i] / busy)}% busy`));
+  }
 
-    for (const s of info.sessions) {
-      const a = X(s.data.started || s.created_at), b = Math.max(X(sessionEnd(s)), a + 6), w = b - a;
-      const ctx = s.data.ctx_max, thr = cfg.ctx_threshold || 60, hard = thr + (cfg.ctx_hard_margin || 15);
-      const g = sv("g", { class: `node ${tone(s)}${S.sel === s.id ? " sel" : ""}`, "data-id": s.id, onclick: () => select(s.id, { focus: false }) },
-        sv("title", {}, `${s.id} · ${s.status}\n${fmtTime(s.data.started || s.created_at)} · ${fmtDur(sessionEnd(s) - (s.data.started || s.created_at))}` +
-          (ctx != null ? `\nctx max ${ctx}% (handoff at ${thr}%)` : "")),
-        sv("rect", { class: "shape", x: a, y: y + 8, width: w, height: LANE.bar, rx: 6 }));
-      if (ctx != null) g.append(sv("rect", { class: ctx >= hard ? "ctxbad" : ctx >= thr ? "ctxwarn" : "ctxok",
-        x: a + 1.5, y: y + 8 + LANE.bar - 7, width: Math.max(0, w - 3), height: 4.5, rx: 2 }));
-      g.append(sv("svg", { x: a + 6, y: y + 8, width: Math.max(0, w - 10), height: LANE.bar - 6, overflow: "hidden" },
-        sv("text", { class: "id", x: 0, y: 14 }, s.id), sv("text", { class: "sub", x: 0, y: 27 }, ctx != null ? `ctx ${ctx}%` : "")));
-      vp.append(g);
-    }
-    const rowEnd = [];
-    for (const m of marks.filter(m => m.t.id === t.id).sort((a, b) => a.at - b.at)) {
-      const x = X(m.at);
-      let row = rowEnd.findIndex(e => x - e >= 16);
-      if (row < 0) row = rowEnd.length < 3 ? rowEnd.length : 0;
-      rowEnd[row] = x;
-      const my = y + 60 + row * 13, n = m.n, d = 5;
-      const shape = { handoff: sv("polygon", { class: "mark", points: `${x},${my - d} ${x + d},${my} ${x},${my + d} ${x - d},${my}` }),
-        commit: sv("rect", { class: "mark", x: x - 2.5, y: my - 7, width: 5, height: 14, rx: 1 }),
-        attempt: sv("path", { class: "mark", d: `M${x - 5} ${my - 5}L${x + 5} ${my + 5}M${x + 5} ${my - 5}L${x - 5} ${my + 5}`, "stroke-width": 2.5 }),
-        decision: sv("circle", { class: "mark", cx: x, cy: my, r: 5 }) }[n.kind];
-      vp.append(sv("g", { class: `node ${tone(n)}${S.sel === n.id ? " sel" : ""}`, "data-id": n.id, onclick: () => select(n.id, { focus: false }) },
-        sv("title", {}, `${n.kind} ${n.id}\n${n.title}\n${fmtTime(n.created_at)}`),
-        sv("rect", { x: x - 9, y: my - 9, width: 18, height: 18, fill: "transparent" }), shape));
-    }
-  });
+  for (const s of sessions) {
+    const t = taskOf.get(s.id), y = top + slot.get(s.id) * LANE.h;
+    const a = X(start(s)), b = Math.max(X(sessionEnd(s)), a + 6), w = b - a;
+    const ctx = s.data.ctx_max, thr = cfg.ctx_threshold || 60, hard = thr + (cfg.ctx_hard_margin || 15);
+    const dim = hl && !(t && hl.has(t.id));
+    const g = sv("g", { class: `node ${tone(s)}${S.sel === s.id ? " sel" : ""}${dim ? " dim" : ""}`, "data-id": s.id,
+      onclick: () => select(s.id, { focus: false }) },
+      sv("title", {}, `${t ? `${t.id} - ${t.title}\n` : ""}${s.id} · ${s.status}\n${fmtTime(start(s))} · ${fmtDur(sessionEnd(s) - start(s))}` +
+        (ctx != null ? `\nctx max ${ctx}% (handoff at ${thr}%)` : "")),
+      sv("rect", { class: "shape", x: a, y: y + 8, width: w, height: LANE.bar, rx: 6 }));
+    if (ctx != null) g.append(sv("rect", { class: ctx >= hard ? "ctxbad" : ctx >= thr ? "ctxwarn" : "ctxok",
+      x: a + 1.5, y: y + 8 + LANE.bar - 7, width: Math.max(0, w - 3), height: 4.5, rx: 2 }));
+    g.append(sv("svg", { x: a + 6, y: y + 8, width: Math.max(0, w - 10), height: LANE.bar - 6, overflow: "hidden" },
+      sv("text", { class: "id", x: 0, y: 14 }, t ? t.id : s.id),
+      sv("text", { class: "sub", x: 0, y: 27 }, `${s.id}${ctx != null ? ` · ctx ${ctx}%` : ""}`)));
+    vp.append(g);
+  }
+
+  const rowEnd = Array.from({ length: count }, () => []);
+  for (const m of marks.sort((p, q) => p.n.created_at - q.n.created_at)) {
+    const n = m.n, i = slot.get(m.sid), x = X(n.created_at), ends = rowEnd[i], t = taskOf.get(m.sid);
+    let row = ends.findIndex(e => x - e >= 16);
+    if (row < 0) row = ends.length < 3 ? ends.length : 0;
+    ends[row] = x;
+    const my = top + i * LANE.h + 60 + row * 13, d = 5, dim = hl && !(t && hl.has(t.id));
+    const shape = { handoff: sv("polygon", { class: "mark", points: `${x},${my - d} ${x + d},${my} ${x},${my + d} ${x - d},${my}` }),
+      commit: sv("rect", { class: "mark", x: x - 2.5, y: my - 7, width: 5, height: 14, rx: 1 }),
+      attempt: sv("path", { class: "mark", d: `M${x - 5} ${my - 5}L${x + 5} ${my + 5}M${x + 5} ${my - 5}L${x - 5} ${my + 5}`, "stroke-width": 2.5 }),
+      decision: sv("circle", { class: "mark", cx: x, cy: my, r: 5 }) }[n.kind];
+    vp.append(sv("g", { class: `node ${tone(n)}${S.sel === n.id ? " sel" : ""}${dim ? " dim" : ""}`, "data-id": n.id,
+      onclick: () => select(n.id, { focus: false }) },
+      sv("title", {}, `${n.kind} ${n.id}\n${n.title}\n${fmtTime(n.created_at)}`),
+      sv("rect", { x: x - 9, y: my - 9, width: 18, height: 18, fill: "transparent" }), shape));
+  }
+  svg.append(stickyLabels);
 }
 
 // ---------------------------------------------------------------- side panel
@@ -930,9 +998,12 @@ function renderToolbar() {
         : "Left to right = execution order."));
     }
   } else {
-    kids.push(h("span", { class: "muted" }, "One lane per task. Bars are sessions; the strip under a bar is peak context fill vs. the handoff threshold."));
+    kids.push(h("button", { title: "Zoom out", onclick: () => zoomTime(1 / 1.6) }, "−"), h("button", { title: "Zoom in", onclick: () => zoomTime(1.6) }, "+"),
+      h("label", {}, h("input", { type: "checkbox", checked: showAllMarks() ? "" : null,
+        onchange: e => { S.tmarks = e.target.checked; render(); } }), "Commits & decisions"),
+      h("span", { class: "muted" }, "Each row is a worker slot, so the number of rows is the peak parallelism. Strip under a bar = peak context fill. Scroll to move, Ctrl+scroll to zoom time."));
   }
-  kids.push(h("span", { class: "sp" }), h("button", { onclick: () => { view().fit = true; render(); } }, "Fit"));
+  kids.push(h("span", { class: "sp" }), h("button", { onclick: () => { if (S.tab === "time") S.tz = null; view().fit = true; render(); } }, "Fit"));
   tb.replaceChildren(...kids);
 }
 
@@ -960,7 +1031,7 @@ function render() {
   renderHeader(); renderToolbar(); renderLegend();
   vp = sv("g");
   svg.replaceChildren(defs(), vp);
-  emptyMsg = ""; boardActive = false;
+  emptyMsg = ""; scrollMode = false; stickyLabels = null;
   ({ tasks: renderTasks, hood: renderHood, time: renderTime })[S.tab]();
   const box = document.getElementById("empty");
   box.hidden = !emptyMsg; box.textContent = emptyMsg; svg.style.display = emptyMsg ? "none" : "";

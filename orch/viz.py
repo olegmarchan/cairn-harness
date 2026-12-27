@@ -41,7 +41,7 @@ def snapshot(st: Store, project=None) -> dict:
     if project is not None:
         s = project.settings()
         settings = {k: getattr(s, k) for k in ("ctx_threshold", "ctx_hard_margin", "split_after_handoffs",
-                                               "max_sessions")}
+                                               "max_sessions", "session_timeout")}
     return {"generated": time.time(), "repo": project.repo.name if project is not None else "",
             "settings": settings, "ready": [t["id"] for t in st.ready_tasks()], "claims": claims,
             "groups": infer_groups({"nodes": nodes}), "nodes": nodes, "edges": edges}

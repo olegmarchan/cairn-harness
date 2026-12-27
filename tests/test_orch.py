@@ -431,6 +431,7 @@ class VizTests(Base):
     def test_snapshot_has_graph_ready_and_settings(self):
         self.assertEqual(self.snap["ready"], [self.a])
         self.assertEqual(self.snap["settings"]["ctx_threshold"], 60)
+        self.assertEqual(self.snap["settings"]["session_timeout"], 3600)
         kinds = {n["kind"] for n in self.snap["nodes"]}
         self.assertTrue({"task", "session", "handoff", "fact", "commit", "file"} <= kinds)
         json.dumps(self.snap)
