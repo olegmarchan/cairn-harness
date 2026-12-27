@@ -481,10 +481,14 @@ reasons, failed attempts, last verify output, commits, sessions):
   the + and - buttons) to zoom the time axis; the initial zoom makes a typical session readable and starts at
   the latest activity.
 
-Groups are inferred from what the graph already records, so nothing has to be labelled by hand: a task and
-the subtasks split off from it form a group, and the remaining tasks are grouped by the directory they work in
-(the common directory of their `--files`, ignoring test files; a directory needs at least three tasks).
-`orch groups` prints the result, which is also how to check why a task landed where it did.
+Groups are inferred from what the graph already records, so nothing has to be labelled by hand. A task and the
+subtasks split off from it form a group. The remaining tasks are clustered by what they work on: the files they
+touch (an exact shared file counts most), their directories, and the words in file names and titles. That finds
+features that cut across layers (a replay viewer that touches `src/replay.ts` and `public/replayPlayer.js`) as
+well as modules that live in one directory. Files that almost every task touches (`app.js`, `index.html`) are
+ignored, and test files only contribute their names. A group is named after the features its tasks share.
+`orch groups` prints the result, which is also how to check why a task landed where it did; tasks with nothing in
+common with the others stay ungrouped.
 
 Text exports for docs and other tools:
 

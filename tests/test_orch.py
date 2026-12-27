@@ -506,58 +506,70 @@ class VersionTests(unittest.TestCase):
 
 class GroupTests(Base):
     def groups(self):
-        return {g["id"]: g for g in viz.infer_groups(viz.snapshot(self.st, self.p))}
+        return viz.infer_groups(viz.snapshot(self.st, self.p))
+
+    def members(self):
+        return sorted(sorted(g["tasks"]) for g in self.groups())
 
     def test_no_tasks_no_groups(self):
         self.assertEqual(viz.infer_groups({"nodes": []}), [])
 
-    def test_directory_group_needs_min_tasks_and_ignores_tests(self):
-        a = self.st.add_task("a", files=["src/auth/login.py", "tests/test_login.py"])
-        b = self.st.add_task("b", files=["src/auth/token.py"])
-        c = self.st.add_task("c", files=["src/auth/oauth/google.py", "tests/auth/test_google.py"])
-        d = self.st.add_task("d", files=["docs/a.md"])
-        e = self.st.add_task("e", files=["docs/b.md"])
-        f = self.st.add_task("f")
-        g = self.groups()
-        self.assertEqual(set(g), {"dir:src/auth"})
-        self.assertEqual(g["dir:src/auth"]["tasks"], [a, b, c])
-        self.assertEqual(g["dir:src/auth"]["label"], "src/auth/")
-        self.assertTrue({d, e, f}.isdisjoint(g["dir:src/auth"]["tasks"]))  # two docs tasks are below the minimum
+    def test_feature_spans_directories(self):
+        # one feature worked across server, client and tests: no common directory, but shared files and names
+        a = self.st.add_task("record replays", files=["src/replay.ts", "src/world.ts", "test/replay.test.ts"])
+        b = self.st.add_task("replay viewer", files=["src/replay.ts", "public/replayPlayer.js", "public/replay.html"])
+        c = self.st.add_task("replay overlay", files=["public/replay.js", "public/replayPlayer.js"])
+        d = self.st.add_task("minimap", files=["public/minimap.js", "test/minimap.test.ts"])
+        e = self.st.add_task("minimap scale", files=["public/minimap.js"])
+        f = self.st.add_task("audio cues", files=["public/audio.js"])
+        by = {tuple(g["tasks"]): g for g in self.groups()}
+        self.assertEqual(set(by), {(a, b, c), (d, e)})
+        self.assertIn("replay", by[(a, b, c)]["keys"])
+        self.assertEqual(by[(a, b, c)]["kind"], "feature")
+        self.assertTrue(by[(a, b, c)]["id"].startswith("feature:"))
+        self.assertNotIn(f, [t for g in by.values() for t in g["tasks"]])
 
-    def test_deepest_shared_directory_wins(self):
-        ids = [self.st.add_task(f"t{i}", files=[f"src/billing/invoice/m{i}.py"]) for i in range(3)]
-        other = [self.st.add_task(f"o{i}", files=[f"src/billing/m{i}.py"]) for i in range(2)]
-        g = self.groups()
-        self.assertEqual(g["dir:src/billing/invoice"]["tasks"], ids)
-        self.assertEqual(g["dir:src/billing"]["tasks"], other)  # too few for their own folder, joins the parent folder
+    def test_shared_directory_groups_a_module(self):
+        ids = [self.st.add_task(f"work {i}", files=[f"src/auth/m{i}.py", f"tests/auth/test_m{i}.py"]) for i in range(4)]
+        other = [self.st.add_task(f"misc {i}", files=[f"docs/page{i}.md"]) for i in range(2)]
+        by = [g for g in self.groups() if g["tasks"] == ids]
+        self.assertEqual(len(by), 1)
+        self.assertIn("src/auth/", by[0]["keys"])
+        self.assertTrue(all(o not in by[0]["tasks"] for o in other))  # the docs pages are a separate pair at most
 
-    def test_directory_scope_and_mixed_directories(self):
-        a = self.st.add_task("a", files=["pkg/core/"])
-        b = self.st.add_task("b", files=["pkg/core/x.py"])
-        c = self.st.add_task("c", files=["pkg/core/y.py"])
-        m = self.st.add_task("mixed", files=["lib/a.py", "app/b.py"])  # no common directory: ungrouped
-        g = self.groups()
-        self.assertEqual(g["dir:pkg/core"]["tasks"], [a, b, c])
-        self.assertNotIn(m, [t for grp in g.values() for t in grp["tasks"]])
+    def test_files_touched_by_everyone_do_not_merge_unrelated_tasks(self):
+        for name in ("alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta"):
+            self.st.add_task(f"build {name}", files=["public/app.js", "public/index.html", f"public/{name}.js"])
+        self.assertEqual(self.groups(), [])
+
+    def test_task_with_no_files_stays_ungrouped(self):
+        self.st.add_task("a", files=["src/x/a.py"])
+        self.st.add_task("b", files=["src/x/b.py"])
+        lone = self.st.add_task("nothing in common")
+        self.assertNotIn(lone, [t for g in self.groups() for t in g["tasks"]])
 
     def test_subtasks_group_transitively_and_take_precedence(self):
         root = self.st.add_task("big task", files=["src/auth/a.py"])
         s1 = self.st.add_task("piece 1", parent=root, files=["src/auth/b.py"])
         s2 = self.st.add_task("piece 2", parent=s1, files=["src/auth/c.py"])
-        solo = self.st.add_task("solo", files=["src/auth/d.py"])
-        g = self.groups()
+        self.st.add_task("solo", files=["src/auth/d.py"])
+        g = {x["id"]: x for x in self.groups()}
         self.assertEqual(g[f"parent:{root}"]["tasks"], [root, s1, s2])
         self.assertEqual(g[f"parent:{root}"]["label"], "big task")
-        self.assertNotIn(solo, [t for grp in g.values() for t in grp["tasks"]])  # one task left in src/auth
-        self.assertEqual(len([1 for grp in g.values() for t in grp["tasks"] if t == s1]), 1)  # in exactly one group
+        self.assertEqual(sum(1 for x in g.values() for t in x["tasks"] if t == s1), 1)  # in exactly one group
+
+    def test_grouping_is_deterministic(self):
+        for i in range(6):
+            self.st.add_task(f"w{i}", files=[f"src/mod{i % 2}/f{i}.py"])
+        self.assertEqual(self.groups(), self.groups())
 
     def test_snapshot_and_cli_expose_groups(self):
-        ids = [self.st.add_task(f"t{i}", files=[f"src/x/m{i}.py"]) for i in range(3)]
+        ids = [self.st.add_task(f"t{i}", files=[f"src/payments/m{i}.py"]) for i in range(3)]
         self.assertEqual(viz.snapshot(self.st, self.p)["groups"][0]["tasks"], ids)
         env = dict(os.environ, ORCH_REPO=str(self.repo))
         r = subprocess.run([sys.executable, "-m", "orch", "groups"], cwd=ROOT, env=env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("src/x/", r.stdout)
+        self.assertIn("src/payments/", r.stdout)
         self.assertIn("3 tasks", r.stdout)
 
 

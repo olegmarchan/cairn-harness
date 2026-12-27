@@ -1,7 +1,9 @@
 """Graph export and visualisation: Mermaid, Graphviz DOT, and a self-contained interactive HTML page."""
 from __future__ import annotations
 
+import heapq
 import json
+import math
 import re
 import time
 import webbrowser
@@ -47,9 +49,19 @@ def snapshot(st: Store, project=None) -> dict:
             "groups": infer_groups({"nodes": nodes}), "nodes": nodes, "edges": edges}
 
 
-MIN_GROUP = 3  # a directory becomes a group only when at least this many tasks work under it
+SIMILARITY = 0.4     # two clusters of tasks are merged while their average similarity stays above this
+MIN_GROUP = 2        # a cluster smaller than this is left ungrouped
+MAX_CLUSTERED = 3000  # beyond this many tasks only subtask groups are computed
+HUB_FILES = 40       # a feature shared by more tasks than this says nothing about any one of them
 TEST_DIRS = {"test", "tests", "__tests__", "spec", "specs", "e2e"}
 _TEST_NAME = re.compile(r"^(test_.*|.*_test\.[^.]+|.*\.(test|spec)\.[^.]+)$")
+_WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
+# title words that describe the kind of work rather than what it is about
+_STOP = set("""add adds added the and for with from into onto over under them they their there then than that this these
+those its are was were has have can will all any each also more most make makes using use uses used via per new next
+other between about after before when while where which what how not but out off one two doc docs test tests testing
+fix fixes bug bugs update updates implement implements support supports show shows build builds create creates
+refactor cleanup change changes""".split())
 
 
 def _num(task_id):
@@ -61,32 +73,125 @@ def _is_test_file(path):
     return any(p in TEST_DIRS for p in parts[:-1]) or bool(_TEST_NAME.match(parts[-1]))
 
 
-def _task_dir(files):
-    """The directory a task works in: the common directory of its files.
+def _words(text):
+    return [w.lower() for w in _WORD.findall(text) if len(w) >= 3 and not w.isdigit()]
 
-    Test files are ignored when the task also touches other files, so `src/a.py` plus `tests/test_a.py`
-    is a task in `src`. A path ending in `/` is a directory scope. Returns () when there is no common directory.
-    """
-    entries = [f.strip() for f in files if f.strip().strip("/")]
-    code = [f for f in entries if f.endswith("/") or not _is_test_file(f.strip("/"))] or entries
-    dirs = [f.strip("/").split("/") if f.endswith("/") else f.strip("/").split("/")[:-1] for f in code]
-    if not dirs:
-        return ()
-    common = dirs[0]
-    for d in dirs[1:]:
-        n = 0
-        while n < min(len(common), len(d)) and common[n] == d[n]:
-            n += 1
-        common = common[:n]
-    return tuple(common)
+
+def _stem(path):
+    """File name without extension or test marker, so `replay.ts` and `test/replay.test.ts` agree."""
+    base = path.rsplit("/", 1)[-1]
+    base = base.rsplit(".", 1)[0] if "." in base else base
+    return re.sub(r"(\.test|\.spec|_test|^test_|Test$)", "", base)
+
+
+def _features(task):
+    """Weighted features describing what a task works on: files, directories, and words in names and the title."""
+    feats = {}
+
+    def put(key, weight):
+        feats[key] = max(feats.get(key, 0), weight)
+
+    for raw in task["data"].get("files") or []:
+        path = raw.strip().strip("/")
+        if not path:
+            continue
+        parts = path.split("/")
+        is_dir = raw.strip().endswith("/")
+        folder = parts if is_dir else parts[:-1]
+        if not is_dir and not _is_test_file(path):
+            put("f:" + path, 1.5)
+        if folder and not (not is_dir and _is_test_file(path)):
+            put("d:" + "/".join(folder), 1.0)
+            if len(folder) > 1:
+                put("d:" + "/".join(folder[:-1]), 0.6)
+        if not is_dir:
+            for w in _words(_stem(path)):
+                put("w:" + w, 1.0)
+    for w in _words(task["title"]):
+        if w not in _STOP:
+            put("w:" + w, 0.6)
+    return feats
+
+
+def _cluster(tasks):
+    """Average-linkage clustering of tasks by the cosine similarity of their IDF-weighted features."""
+    ids = [t["id"] for t in tasks]
+    n = len(ids)
+    feats = {t["id"]: _features(t) for t in tasks}
+    df = Counter(k for f in feats.values() for k in f)
+    limit = min(max(4, 0.3 * n), HUB_FILES)
+    idf = {k: math.log((n + 1) / (c + 0.5)) for k, c in df.items() if 2 <= c <= limit}
+    vec = {i: {k: w * idf[k] for k, w in f.items() if k in idf} for i, f in feats.items()}
+    norm = {i: math.sqrt(sum(x * x for x in v.values())) or 1.0 for i, v in vec.items()}
+    owners = {}
+    for i in ids:
+        for k in vec[i]:
+            owners.setdefault(k, []).append(i)
+    dots = Counter()
+    for k, who in owners.items():
+        for x in range(len(who)):
+            for y in range(x + 1, len(who)):
+                dots[(who[x], who[y])] += vec[who[x]][k] * vec[who[y]][k]
+    link = {i: {} for i in ids}     # link[a][b]: summed pairwise similarity between clusters a and b
+    for (x, y), d in dots.items():
+        link[x][y] = link[y][x] = d / (norm[x] * norm[y])
+    members = {i: [i] for i in ids}
+    heap = [(-v, a, b) for a in ids for b, v in link[a].items() if a < b]
+    heapq.heapify(heap)
+    while heap:
+        neg, a, b = heapq.heappop(heap)
+        if a not in members or b not in members or b not in link[a]:
+            continue
+        avg = link[a][b] / (len(members[a]) * len(members[b]))
+        if abs(avg + neg) > 1e-9:   # stale entry: the clusters changed since it was queued
+            heapq.heappush(heap, (-avg, a, b))
+            continue
+        if avg < SIMILARITY:
+            break
+        members[a] += members.pop(b)
+        for c, v in link.pop(b).items():
+            if c == a:
+                continue
+            del link[c][b]
+            link[a][c] = link[c][a] = link[a].get(c, 0) + v
+            lo, hi = sorted((a, c), key=_num)
+            heapq.heappush(heap, (-link[a][c] / (len(members[a]) * len(members[c])), lo, hi))
+        link[a].pop(b, None)
+    return [sorted(m, key=_num) for m in members.values() if len(m) >= MIN_GROUP], feats, df, idf
+
+
+def _group_keys(group, feats, idf):
+    """Name a cluster after the features most of its tasks share, preferring the rarer ones."""
+    count, weight = Counter(), Counter()
+    for t in group:
+        for k, w in feats[t].items():
+            if k in idf and k[0] != "f":
+                count[k] += 1
+                weight[k] += w
+    ranked = sorted(((weight[k] / len(group)) * idf[k], k) for k, c in count.items() if c >= 2)
+    names, dirs = [], []
+    for _, k in reversed(ranked):
+        name = k[2:]
+        if k[0] == "d":
+            if any(name.startswith(d) or d.startswith(name) for d in dirs):
+                continue
+            dirs.append(name)
+        elif any(name in d.split("/") for d in dirs):
+            continue
+        names.append(name + ("/" if k[0] == "d" else ""))
+        if len(names) == 3:
+            break
+    return names
 
 
 def infer_groups(snap: dict) -> list:
     """Group tasks by structure the graph already records; nothing has to be labelled by hand.
 
     1. `parent`: a task and everything split off from it (transitively) form one group.
-    2. `dir`: of the remaining tasks, those that work under the same directory, using the deepest directory
-       shared by at least MIN_GROUP tasks. Groups are flat and a task is in at most one group.
+    2. `feature`: the remaining tasks that work on the same things, judged by the files they touch (an exact
+       file counts most), their directories, and the words in file names and titles. Features shared by most
+       tasks (app.js, index.html) are discounted, and test files only contribute their names. Groups are flat
+       and a task is in at most one group.
     """
     tasks = {n["id"]: n for n in snap["nodes"] if n["kind"] == "task"}
 
@@ -107,20 +212,13 @@ def infer_groups(snap: dict) -> list:
                            "tasks": sorted(members, key=_num)})
             taken.update(members)
 
-    dirs = {t: _task_dir(tasks[t]["data"].get("files") or []) for t in tasks if t not in taken}
-    tally = Counter()
-    for d in dirs.values():
-        for n in range(1, len(d) + 1):
-            tally[d[:n]] += 1
-    by_dir = {}
-    for t, d in dirs.items():
-        for n in range(len(d), 0, -1):
-            if tally[d[:n]] >= MIN_GROUP:
-                by_dir.setdefault(d[:n], []).append(t)
-                break
-    for d, members in by_dir.items():
-        path = "/".join(d)
-        groups.append({"id": f"dir:{path}", "kind": "dir", "label": path + "/", "tasks": sorted(members, key=_num)})
+    rest = [t for tid, t in tasks.items() if tid not in taken]
+    if MIN_GROUP <= len(rest) <= MAX_CLUSTERED:
+        clusters, feats, df, idf = _cluster(rest)
+        for members in clusters:
+            keys = _group_keys(members, feats, idf)
+            groups.append({"id": f"feature:{members[0]}", "kind": "feature", "keys": keys,
+                           "label": " · ".join(keys) or ", ".join(members[:3]), "tasks": members})
     return sorted(groups, key=lambda g: _num(g["tasks"][0]))
 
 

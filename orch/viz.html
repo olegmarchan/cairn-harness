@@ -429,7 +429,7 @@ function groupCard(n, p, ev = {}) {
     sv("title", {}, `${g.label}\n${st.n} tasks, ${st.done} done\nClick to open`),
     sv("rect", { class: "pile", x: 9, y: -6, width: W - 18, height: Hh, rx: 10 }),
     sv("rect", { class: "shape", width: W, height: Hh, rx: 10 }),
-    sv("text", { class: "tag", x: 12, y: 19 }, g.kind === "parent" ? "SUBTASKS" : "FOLDER"),
+    sv("text", { class: "tag", x: 12, y: 19 }, g.kind === "parent" ? "SUBTASKS" : "FEATURE"),
     sv("text", { class: "tag", x: W - 12, y: 19, "text-anchor": "end" }, `${st.n} TASKS`));
   wrap(g.label, W - 24, font(13, 600), 2).forEach((l, i) => el.append(sv("text", { class: "id", x: 12, y: 40 + i * 16 }, l)));
   const bw = W - 24, by = 68;
@@ -869,10 +869,11 @@ function groupPanel(g) {
   const st = groupStats(g);
   const basis = g.kind === "parent"
     ? "A task together with the subtasks that were split off from it (orch subtask)."
-    : `Tasks whose files are under ${g.label} Inferred from each task's --files; test files are ignored when a task also touches other files.`;
+    : `Tasks that work on the same things (${(g.keys || []).join(", ") || "shared files"}). Inferred from the files they touch, ` +
+      "their directories and the words in file names and titles; files that almost every task touches are ignored.";
   const mix = ["done", "in_progress", "open", "stuck"].filter(k => st[k]).map(k => `${st[k]} ${k.replace("_", " ")}`).join(" · ");
   const extra = [st.ready && `${st.ready} ready`, st.split && `${st.split} split suggested`].filter(Boolean).join(" · ");
-  return [h("h2", {}, g.label), h("p", { class: "muted" }, `group · ${g.kind === "parent" ? "subtasks" : "folder"}`),
+  return [h("h2", {}, g.label), h("p", { class: "muted" }, `group · ${g.kind === "parent" ? "subtasks" : "feature"}`),
     h("p", {}, basis), h("p", {}, mix), extra ? h("p", {}, extra) : null,
     S.group === g.id ? null : h("p", {}, h("button", { onclick: () => openGroup(g.id) }, "Open group")),
     ...groupLinks(g.id),
